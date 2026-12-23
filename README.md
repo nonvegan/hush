@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img src="docs/logo-light.svg" alt="Hush logo: a wave, a smaller wave and a flat line" width="96">
+</picture>
+
 # Hush
 
 A quiet, fast Spotify player for the desktop, written in Rust. Your library, search, the queue and playback.
