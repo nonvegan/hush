@@ -1,3 +1,5 @@
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
   <img src="docs/logo-light.svg" alt="Hush logo: a wave, a smaller wave and a flat line" width="96">
@@ -5,7 +7,11 @@
 
 # Hush
 
-A quiet, fast Spotify player for the desktop, written in Rust. Your library, search, the queue and playback.
+A quiet, fast Spotify player for the desktop, written in Rust.
+
+</div>
+
+Your library, search, the queue and playback.
 The home page is your own playlists and albums. No recommendations, no podcasts, no pop-ups.
 
 ![Hush showing a playlist from its made-up demo library](docs/hush.png)
