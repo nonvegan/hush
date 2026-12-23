@@ -41,17 +41,15 @@ On Linux, building needs a C compiler and nothing else. Running needs X11 or Way
 (`pacman -S mingw-w64-gcc` or `apt install gcc-mingw-w64-x86-64`) and the Rust target
 (`rustup target add x86_64-pc-windows-gnu`).
 
-`install-hush.ps1` finds that file, next to the script or in `~/Projects/hush` inside WSL, copies it to
-`%LOCALAPPDATA%\Programs\Hush`, adds shortcuts and starts it. Run it again for an update. `hush.exe` also works alone,
-from any folder. It isn't signed, so Windows may show a warning the first time.
+Put `hush.exe` in any folder and start it. It isn't signed, so Windows may show a warning the first time.
 
 Closing the window leaves Hush running as an icon next to the clock, so that it opens at once. Click the icon to open it,
 or right-click it for play, next, previous and quit. While only the icon is there, Hush draws nothing and asks Spotify
-nothing. The installer also lets Hush start together with Windows, as that icon. Settings → General changes both.
+nothing. Settings → General changes this, and can let Hush start together with Windows, as that icon.
 
 The icons in the title bar, on the taskbar and next to the clock are black in the dark theme and white in the light one.
 
-To remove Hush: sign out in Settings, turn off its start with Windows, quit it, and delete that folder and the shortcuts.
+To remove Hush: sign out in Settings, turn off its start with Windows, quit it, and delete `hush.exe`.
 
 ### If something is slow
 
@@ -71,7 +69,7 @@ own, so the list is safe to share.
 If Spotify stays at "Connecting to Hush", look at Settings → This computer. It says when Soloist couldn't sign in, and why:
 
 - **It couldn't reach Spotify.** The key is fine. A VPN, an antivirus program or IPv6 that is on but doesn't work can
-  cause this. On Windows, `check-spotify.ps1` looks for the reason and `fix-ipv6.ps1` turns IPv6 off and on.
+  cause this.
 - **Spotify refused it.** The key is probably a wrong one: it must be the key from the Soloist page, which starts with
   `spak_`, not your app's Client ID or Client Secret.
 
