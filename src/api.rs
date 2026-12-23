@@ -1,14 +1,16 @@
 //! Spotify Web API calls. Only endpoints that the Personal tier allows.
 
-use crate::auth::Session;
+use crate::auth::{self, Session};
 use crate::model::*;
 use crate::net::{self, Body, Error, Method, Net};
+use crate::recent::{self, Play, Recent};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -37,6 +39,15 @@ pub enum Source {
     Liked,
     Albums,
     Playlists,
+    /// Where the last songs were played from.
+    Recent,
+    /// The same places, those with the most songs first.
+    Often,
+    /// The last songs themselves.
+    Played,
+    /// Played most in the last four weeks.
+    TopSongs,
+    TopArtists,
     Queue,
     Playlist(Text),
     Album(Text),
@@ -50,6 +61,8 @@ impl Source {
         match self {
             Self::Playlist(_) => 100,
             Self::Artist(_) | Self::Search(..) => 10,
+            // Always all of it, put together from what Spotify tells and what is remembered.
+            Self::Recent | Self::Often | Self::Played => recent::SONGS,
             _ => 50,
         }
     }
@@ -140,15 +153,31 @@ pub struct Api {
     net: Net,
     session: Session,
     holds: Mutex<Holds>,
+    recents: Mutex<Vec<Recent>>,
+    /// The songs that were played, the latest first.
+    diary: Mutex<Vec<Track>>,
+    /// Playlists that Spotify doesn't show to other apps, so that it isn't asked over and over.
+    unreadable: Mutex<HashSet<Text>>,
 }
 
 impl Api {
     pub fn new(net: Net, session: Session) -> Self {
-        Self { net, session, holds: Mutex::default() }
+        Self {
+            net,
+            session,
+            holds: Mutex::default(),
+            recents: Mutex::default(),
+            diary: Mutex::default(),
+            unreadable: Mutex::default(),
+        }
     }
 
     pub fn forget(&self) {
         self.session.forget();
+    }
+
+    pub fn retire(&self) {
+        self.session.retire();
     }
 
     pub fn finish(&self, patience: Duration) {
@@ -166,6 +195,8 @@ impl Api {
             let why = || problem(&answer.body);
             return match answer.status {
                 200..=299 => Ok(answer.body),
+                // Not an end of the session, although Spotify sometimes gives it the same number.
+                401 | 403 if not_allowed(&why().message) => Err(Error::Permission),
                 401 if rejected.is_none() => {
                     rejected = Some(token);
                     continue;
@@ -219,6 +250,15 @@ impl Api {
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         serde_json::from_slice(&self.call(Method::Get, path, None)?).map_err(|_| Error::Unreadable)
+    }
+
+    /// For what the user may not have allowed. Then nothing is sent.
+    fn get_allowed<T: DeserializeOwned>(&self, scope: &str, path: &str) -> Result<T, Error> {
+        self.session.token(None)?;
+        if self.session.lacks(scope) {
+            return Err(Error::Permission);
+        }
+        self.get(path)
     }
 
     fn act(&self, method: Method, path: &str, body: Option<Value>) -> Result<(), Error> {
@@ -278,6 +318,19 @@ impl Api {
                 let page: RawPage<RawAlbum> = self.get(&path)?;
                 one(page.total, shelves(page.items, RawAlbum::shelf))
             }
+            Source::Search(query, _) if let Some((kind, id)) = linked(query) => {
+                let shelf = self.shelf(&Shelf { kind, id, ..Shelf::missing() }.uri())?;
+                let tab = match shelf.kind {
+                    Kind::Artist => Tab::Artists,
+                    Kind::Album => Tab::Albums,
+                    Kind::Playlist | Kind::Liked => Tab::Playlists,
+                };
+                let chunk = |t: Tab| {
+                    let items: Vec<_> = (t == tab).then(|| Item::Shelf(shelf.clone())).into_iter().collect();
+                    Chunk { source: Source::Search(query.clone(), t), offset: 0, total: items.len(), items, old: false }
+                };
+                Ok(Tab::ALL.into_iter().map(chunk).collect())
+            }
             Source::Search(query, tab) => {
                 let kinds = match tab {
                     _ if offset == 0 => "track,album,artist,playlist",
@@ -305,12 +358,125 @@ impl Api {
                     })
                     .collect())
             }
+            Source::TopSongs => {
+                let path = format!("me/top/tracks?time_range=short_term&limit={limit}&offset={offset}");
+                let page: RawPage<RawTrack> = self.get_allowed(auth::MOST_PLAYED, &path)?;
+                one(page.total, songs(page.items, Some))
+            }
+            Source::TopArtists => {
+                let path = format!("me/top/artists?time_range=short_term&limit={limit}&offset={offset}");
+                let page: RawPage<RawArtist> = self.get_allowed(auth::MOST_PLAYED, &path)?;
+                one(page.total, shelves(page.items, RawArtist::shelf))
+            }
+            Source::Recent | Source::Often | Source::Played => {
+                let raw: RawPlays = self.get_allowed(auth::PLAYED, "me/player/recently-played?limit=50")?;
+                let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let plays = plays(raw);
+                let recents = self.gather(&plays, now)?;
+                let songs = {
+                    let mut diary = self.diary.lock().unwrap_or_else(|e| e.into_inner());
+                    *diary = recent::lengthen(&plays, &diary, now);
+                    diary.clone().into_iter().map(Item::Track)
+                };
+                let often = recent::often(&recents, now).into_iter().map(Item::Shelf);
+                // One answer is enough for all of them.
+                let all = [
+                    (Source::Often, often.collect()),
+                    (Source::Recent, recents.into_iter().map(|r| Item::Shelf(r.shelf)).collect::<Vec<_>>()),
+                    (Source::Played, songs.collect()),
+                ];
+                let chunk = |(source, items): (Source, Vec<Item>)| Chunk {
+                    source,
+                    offset: 0,
+                    total: items.len(),
+                    items,
+                    old: false,
+                };
+                Ok(all.into_iter().map(chunk).collect())
+            }
             Source::Queue => {
                 let raw: RawQueue = self.get("me/player/queue")?;
                 let items = songs(raw.queue, Some);
                 one(items.len(), items)
             }
         }
+    }
+
+    /// Finds out where these songs were played from, and remembers it.
+    fn gather(&self, plays: &[Play], now: u64) -> Result<Vec<Recent>, Error> {
+        let known = self.recents();
+        let mut names = recent::unnamed(plays, &known, now);
+        {
+            let unreadable = self.unreadable.lock().unwrap_or_else(|e| e.into_inner());
+            names.retain(|uri| !unreadable.contains(uri));
+        }
+        let mut found = HashMap::new();
+        // A few at a time: one after the other takes long, all at once is rude.
+        for some in names.chunks(4) {
+            let answers: Vec<_> = thread::scope(|scope| {
+                let asked: Vec<_> = some.iter().map(|uri| scope.spawn(|| self.shelf(uri))).collect();
+                asked.into_iter().map(|a| a.join().unwrap_or(Err(Error::Unreadable))).collect()
+            });
+            for (uri, answer) in some.iter().zip(answers) {
+                match answer {
+                    Ok(shelf) => drop(found.insert(uri.clone(), shelf)),
+                    Err(Error::SignedOut) => return Err(Error::SignedOut),
+                    Err(e) if e.pause(0).is_some() => {}
+                    Err(_) => {
+                        self.unreadable.lock().unwrap_or_else(|e| e.into_inner()).insert(uri.clone());
+                    }
+                }
+            }
+        }
+        let recents = recent::gather(plays, &known, &found, now);
+        self.recents.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&recents);
+        Ok(recents)
+    }
+
+    /// The name and the cover of a playlist, an album or an artist.
+    fn shelf(&self, uri: &str) -> Result<Shelf, Error> {
+        let shelf = if let Some(id) = uri.strip_prefix("spotify:playlist:") {
+            let fields = net::encode("id,name,images,owner(display_name),items(total),tracks(total)");
+            match self.get::<RawPlaylist>(&format!("playlists/{id}?fields={fields}")).map(RawPlaylist::shelf) {
+                Ok(Some(shelf)) if !shelf.name.is_empty() => Some(shelf),
+                // Spotify's own mixes, which the API pretends not to know.
+                Ok(_) | Err(Error::Status(400..=499, _) | Error::Unreadable) => {
+                    let raw: RawPreview =
+                        serde_json::from_slice(&self.net.preview(uri)?).map_err(|_| Error::Unreadable)?;
+                    Some(raw.playlist(id))
+                }
+                Err(e) => return Err(e),
+            }
+        } else if let Some(id) = uri.strip_prefix("spotify:artist:") {
+            self.get::<RawArtist>(&format!("artists/{id}"))?.shelf()
+        } else if let Some(id) = uri.strip_prefix("spotify:album:") {
+            self.get::<RawAlbum>(&format!("albums/{id}"))?.shelf()
+        } else {
+            None
+        };
+        shelf.filter(|s| !s.name.is_empty()).ok_or(Error::Unreadable)
+    }
+
+    pub fn recents(&self) -> Vec<Recent> {
+        self.recents.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Takes over what was remembered at the last start, unless this run knows more.
+    pub fn recall(&self, places: Vec<Recent>, songs: Vec<Item>) {
+        let mut recents = self.recents.lock().unwrap_or_else(|e| e.into_inner());
+        if recents.is_empty() {
+            *recents = places;
+        }
+        let mut diary = self.diary.lock().unwrap_or_else(|e| e.into_inner());
+        if diary.is_empty() {
+            let song = |item| if let Item::Track(track) = item { Some(track) } else { None };
+            *diary = songs.into_iter().filter_map(song).collect();
+        }
+    }
+
+    /// Whether Spotify told what was played, now or at an earlier start.
+    pub fn remembers(&self) -> bool {
+        !self.diary.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     pub fn playback(&self) -> Result<Option<RawPlayback>, Error> {
@@ -407,6 +573,32 @@ fn group(method: Method, path: &str) -> String {
     let depth = if path.starts_with("me/") { 3 } else { 1 };
     let name: Vec<_> = path.split('/').take(depth).collect();
     format!("{method:?} {}", name.join("/"))
+}
+
+/// The latest first.
+fn plays(raw: RawPlays) -> Vec<Play> {
+    let mut plays: Vec<_> = raw
+        .items
+        .into_iter()
+        .flatten()
+        .filter_map(|play| {
+            let track = play.track?;
+            Some(Play {
+                album: track.album.clone().and_then(RawAlbum::shelf),
+                track: track.into(),
+                context: play.context.and_then(|c| recent::context(&c.uri)),
+                at: recent::seconds(&play.played_at)?,
+            })
+        })
+        .collect();
+    plays.sort_by_key(|play| std::cmp::Reverse(play.at));
+    plays
+}
+
+/// How Spotify says that the user hasn't allowed something.
+fn not_allowed(why: &str) -> bool {
+    let why = why.to_ascii_lowercase();
+    why.contains("client scope") || why.contains("permissions missing")
 }
 
 fn songs<T>(raw: Vec<Option<T>>, pick: impl Fn(T) -> Option<RawTrack>) -> Vec<Item> {

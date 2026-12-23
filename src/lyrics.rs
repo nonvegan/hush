@@ -69,12 +69,22 @@ fn read(bytes: &[u8]) -> Result<Lyrics, Error> {
     }
     let plain = record.plain_lyrics.unwrap_or_default();
     Ok(if !plain.trim().is_empty() {
-        Lyrics::Plain(plain.trim().lines().map(|l| l.trim().into()).collect())
+        Lyrics::Plain(plain.trim().lines().take(LINES).map(|l| short(l.trim())).collect())
     } else if record.instrumental {
         Lyrics::Instrumental
     } else {
         Lyrics::Unknown
     })
+}
+
+/// Anyone can add lyrics to LRCLIB. No song has more lines, longer ones or a line that comes back
+/// more often than this.
+const LINES: usize = 2000;
+const LETTERS: usize = 500;
+const TIMES: usize = 100;
+
+fn short(words: &str) -> Text {
+    words.chars().take(LETTERS).collect::<String>().into()
 }
 
 /// Reads `[01:23.45] words`. A line can carry several times, and comes back once for each.
@@ -84,11 +94,17 @@ fn timed(text: &str) -> Vec<Line> {
         let (mut rest, mut times) = (line.trim(), Vec::new());
         while let Some((time, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
             // Anything else in brackets is about the file, such as `[ar:Somebody]`.
-            let Some(ms) = moment(time) else { break };
+            let Some(ms) = moment(time).filter(|_| times.len() < TIMES) else { break };
             times.push(ms);
             rest = after.trim_start();
         }
-        lines.extend(times.into_iter().map(|ms| Line { ms, words: rest.into() }));
+        // One copy of the words for all of them.
+        let words = short(rest);
+        lines.extend(times.into_iter().map(|ms| Line { ms, words: words.clone() }));
+        if lines.len() >= LINES {
+            lines.truncate(LINES);
+            break;
+        }
     }
     lines.sort_by_key(|l| l.ms);
     lines
@@ -148,5 +164,17 @@ mod tests {
         ] {
             assert_eq!(plain_name(name), plain);
         }
+    }
+
+    #[test]
+    fn lyrics_cannot_fill_the_memory() {
+        let text = "[0:0]".repeat(20_000) + &"x".repeat(100_000);
+        let Ok(Lyrics::Timed(lines)) = read(serde_json::json!({ "syncedLyrics": text }).to_string().as_bytes()) else {
+            panic!()
+        };
+        assert!(lines.len() <= TIMES && lines.iter().all(|l| std::sync::Arc::ptr_eq(&l.words, &lines[0].words)));
+        assert_eq!(lines[0].words.chars().count(), LETTERS);
+        let many = "[0:1] a\n".repeat(50_000);
+        assert_eq!(timed(&many).len(), LINES);
     }
 }

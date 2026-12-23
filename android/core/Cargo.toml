@@ -1,0 +1,25 @@
+[package]
+name = "hush-android"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "What the Android app shares with the desktop program"
+publish = false
+
+[lib]
+name = "hush_android"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "bindgen"
+required-features = ["bindgen"]
+
+[features]
+# Writes the Kotlin side. Only used while building.
+bindgen = ["uniffi/cli"]
+# Made-up music instead of Spotify, for tests and pictures of the app.
+mock = ["hush/mock"]
+
+[dependencies]
+hush = { path = "../..", default-features = false }
+uniffi = "0.33"

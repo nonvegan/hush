@@ -11,9 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
-/// What the app may do. No email, no listening history, no follower data.
+/// What the app may do. No email, no follower data, no changes to playlists.
 pub const SCOPES: &str = "user-read-playback-state user-modify-playback-state \
-    user-library-read user-library-modify playlist-read-private playlist-read-collaborative";
+    user-library-read user-library-modify playlist-read-private playlist-read-collaborative \
+    user-read-recently-played user-top-read";
+
+/// The last two came later. A session from before works without them.
+pub const PLAYED: &str = "user-read-recently-played";
+pub const MOST_PLAYED: &str = "user-top-read";
 
 /// Goes into the app's settings on Spotify's dashboard. With PKCE any port matches.
 pub const REDIRECT: &str = "http://127.0.0.1:8989/callback";
@@ -128,9 +133,11 @@ impl Login {
         stream.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
         let mut buffer = Vec::with_capacity(2048);
         let mut chunk = [0u8; 2048];
+        // For all of it. Otherwise a program could hold up the sign-in, one letter at a time.
+        let deadline = Instant::now() + Duration::from_secs(2);
         while !buffer.windows(4).any(|w| w == b"\r\n\r\n") {
             let n = stream.read(&mut chunk).ok()?;
-            if n == 0 || buffer.len() + n > 16 * 1024 {
+            if n == 0 || buffer.len() + n > 16 * 1024 || Instant::now() > deadline {
                 return None;
             }
             buffer.extend_from_slice(&chunk[..n]);
@@ -189,6 +196,8 @@ pub struct Tokens {
     access_token: Secret,
     refresh_token: Option<Secret>,
     expires_in: u64,
+    /// What the user allowed.
+    scope: Option<String>,
 }
 
 fn request(net: &Net, form: &[(&str, &str)]) -> Result<Tokens, Error> {
@@ -205,6 +214,8 @@ struct Access {
     token: Option<Secret>,
     until: Instant,
     refresh: Secret,
+    /// Nothing until Spotify says it.
+    allowed: Option<String>,
 }
 
 /// A signed-in user. Hands out access tokens and renews them when needed.
@@ -224,13 +235,18 @@ impl Session {
     pub fn start(net: Net, client_id: &str, vault: Vault, tokens: Tokens) -> io::Result<(Self, Place)> {
         let refresh = tokens.refresh_token.ok_or(io::ErrorKind::InvalidData)?;
         let place = vault.save(&refresh)?;
-        let access = Access { token: Some(tokens.access_token), until: expiry(tokens.expires_in), refresh };
+        let access = Access {
+            token: Some(tokens.access_token),
+            until: expiry(tokens.expires_in),
+            refresh,
+            allowed: tokens.scope,
+        };
         Ok((Self::with(net, client_id, vault, access), place))
     }
 
     pub fn resume(net: Net, client_id: &str, vault: Vault) -> Option<(Self, Place)> {
         let (refresh, place) = vault.load()?;
-        let access = Access { token: None, until: Instant::now(), refresh };
+        let access = Access { token: None, until: Instant::now(), refresh, allowed: None };
         Some((Self::with(net, client_id, vault, access), place))
     }
 
@@ -269,9 +285,21 @@ impl Session {
             let _ = self.vault.save(&new);
             access.refresh = new;
         }
+        access.allowed = tokens.scope.or(access.allowed.take());
         access.until = expiry(tokens.expires_in);
         access.token = Some(tokens.access_token.clone());
         Ok(tokens.access_token)
+    }
+
+    /// Whether this is known to be missing from what the user allowed.
+    pub fn lacks(&self, scope: &str) -> bool {
+        let access = self.access.lock().unwrap_or_else(|e| e.into_inner());
+        access.allowed.as_ref().is_some_and(|all| !all.is_empty() && all.split(' ').all(|one| one != scope))
+    }
+
+    /// Another session takes over. The place where tokens are kept belongs to that one now.
+    pub fn retire(&self) {
+        *self.gone.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
 
     /// Before the program ends: Spotify replaces the refresh token with each renewal, and one
@@ -292,7 +320,7 @@ impl Session {
 }
 
 fn expiry(seconds: u64) -> Instant {
-    Instant::now() + Duration::from_secs(seconds.saturating_sub(90))
+    Instant::now() + Duration::from_secs(seconds.min(24 * 3600).saturating_sub(90))
 }
 
 #[cfg(test)]

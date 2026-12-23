@@ -78,7 +78,7 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.menu_margin = egui::Margin::same(5);
         style.interaction.selectable_labels = false;
         style.interaction.tooltip_delay = 0.4;
-        // Things appear at once. Nothing fades or slides.
+        // Things appear at once. Only pages have a short way in, see ui/motion.rs.
         style.animation_time = 0.0;
         for font in style.text_styles.values_mut() {
             font.size = 13.5;
@@ -94,6 +94,8 @@ fn visuals(p: Palette, dark: bool) -> Visuals {
     v.extreme_bg_color = p.hover;
     v.text_edit_bg_color = Some(p.hover);
     v.hyperlink_color = p.text;
+    // Buttons and menus. Everything else that can be clicked asks for it itself, see `widgets::press`.
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     v.selection.bg_fill = if dark { grey(0x45) } else { grey(0xcf) };
     v.selection.stroke = Stroke::new(1.0, p.text);
     v.menu_corner_radius = CornerRadius::same(8);

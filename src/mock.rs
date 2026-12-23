@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -117,6 +117,60 @@ fn date(i: usize) -> String {
     format!("{}-{:02}-{:02}T10:00:00Z", 2026 - i / 336, 12 - i / 28 % 12, 28 - i % 28)
 }
 
+/// So many seconds ago, the way Spotify writes it.
+fn earlier(seconds: u64) -> String {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() - seconds;
+    let (days, clock) = ((now / 86_400) as i64 + 719_468, now % 86_400);
+    let era = days / 146_097;
+    let day = days % 146_097;
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let rest = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * rest + 2) / 153;
+    let (d, m) = (rest - (153 * month + 2) / 5 + 1, if month < 10 { month + 3 } else { month - 9 });
+    let y = era * 400 + year + i64::from(m <= 2);
+    format!("{y}-{m:02}-{d:02}T{:02}:{:02}:{:02}.250Z", clock / 3600, clock / 60 % 60, clock % 60)
+}
+
+/// What was played, from all kinds of places.
+fn played(n: usize) -> Value {
+    let from = [
+        "playlist:playlist2",
+        "playlist:playlist2",
+        "playlist:playlist2",
+        "album:album9",
+        "album:album9",
+        "playlist:playlist13",
+        "artist:artist3",
+        "user:you:collection",
+        "user:you:collection",
+        "playlist:playlist6",
+        "album:album20",
+        "playlist:secret",
+        "playlist:playlist0",
+        "artist:artist7",
+        "album:album31",
+        "playlist:playlist16",
+    ];
+    let place = from[(n / 2).min(from.len() - 1)];
+    let mut song = track(n * 13 + 4);
+    if let Some(i) = place.strip_prefix("album:album") {
+        song["album"] = album(i.parse().unwrap());
+        song["artists"] = song["album"]["artists"].clone();
+    }
+    json!({ "track": song, "played_at": earlier((n * n * 60 + n * 200 + 100) as u64), "context": { "uri": format!("spotify:{place}") } })
+}
+
+/// Fifty songs that say little: some from nowhere, and all others from one playlist.
+pub fn one_sided() -> Vec<u8> {
+    let play = |n: usize| {
+        let mut play = played(n);
+        play["context"] = if n < 20 { Value::Null } else { json!({ "uri": "spotify:playlist:playlist2" }) };
+        play["played_at"] = earlier(n as u64 * 170 + 60).into();
+        play
+    };
+    json!({ "items": (0..50).map(play).collect::<Vec<_>>() }).to_string().into_bytes()
+}
+
 fn playlist(i: usize) -> Value {
     json!({
         "id": format!("playlist{i}"), "name": PLAYLISTS[i % 18], "images": images(i + 5),
@@ -211,6 +265,11 @@ impl Mock {
                 None => (404, vec![], vec![]),
             };
         }
+        // The one playlist that the API doesn't know.
+        if path == "open.spotify.com/oembed" && query.ends_with("secret") {
+            let body = json!({ "title": "Rainy Day Mix", "thumbnail_url": "https://i.scdn.co/image/5x300" });
+            return (200, vec![], body.to_string().into_bytes());
+        }
         if path == "lrclib.net/api/get" {
             let line = |i: usize| format!("[{:02}:{:02}.00] {}", i * 4 / 60, i * 4 % 60, words(i));
             let text: Vec<_> = (3..52).map(line).collect();
@@ -218,7 +277,9 @@ impl Mock {
         }
         let Some(path) = path.strip_prefix("api.spotify.com/v1/") else { return (404, vec![], vec![]) };
         let body = match path.split('/').collect::<Vec<_>>().as_slice() {
-            ["me", "tracks"] => page(1284, &|i| json!({ "track": track(i), "added_at": date(i) })),
+            ["me", "tracks"] => {
+                page(1284, &|i| json!({ "track": track(i), "added_at": earlier(9_000 + i as u64 * 40_000) }))
+            }
             ["me", "albums"] => page(63, &|i| json!({ "album": album(i) })),
             ["me", "playlists"] => page(18, &playlist),
             ["playlists", id, "items"] => {
@@ -236,6 +297,13 @@ impl Mock {
                 body["tracks"] = json!({ "items": songs.collect::<Vec<_>>(), "total": 11 });
                 body
             }
+            ["playlists", id] if id.starts_with("playlist") => {
+                playlist(id.trim_start_matches("playlist").parse().unwrap_or(0))
+            }
+            ["artists", id] => artist(id.trim_start_matches("artist").parse().unwrap_or(0)),
+            ["me", "player", "recently-played"] => json!({ "items": (0..50).map(played).collect::<Vec<_>>() }),
+            ["me", "top", "tracks"] => page(50, &|i| track(i * 29 + 4)),
+            ["me", "top", "artists"] => page(11, &|i| artist(i * 3 + 1)),
             ["artists", _, "albums"] => page(27, &album),
             ["search"] => json!({
                 "tracks": page(240, &|i| track(i * 3 + 7)), "albums": page(40, &|i| album(i + 9)),

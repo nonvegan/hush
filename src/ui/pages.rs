@@ -1,5 +1,6 @@
 //! First start and settings.
 
+use super::lists::EDGE;
 use super::{Act, App, Part, Stage, widgets};
 use crate::auth::REDIRECT;
 use crate::config::{Theme, valid_client_id};
@@ -14,6 +15,8 @@ use zeroize::Zeroize;
 
 const DASHBOARD: &str = "https://developer.spotify.com/dashboard";
 const WIDTH: f32 = 520.0;
+/// About as tall as the first page is.
+const TALL: f32 = 420.0;
 const ROW: f32 = 48.0;
 
 impl App {
@@ -30,7 +33,8 @@ impl App {
                     // Lines up text with the taller buttons next to it.
                     ui.spacing_mut().interact_size.y = 31.0;
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.add_space((ui.ctx().content_rect().height() * 0.12).min(90.0));
+                    // A little above the middle.
+                    ui.add_space(((ui.ctx().content_rect().height() - TALL) * 0.36).max(24.0));
                     title(ui, "Hush", 28.0, p);
                     dim(ui, "A quiet Spotify player. Setting it up takes a few minutes, once.", p);
                     ui.add_space(18.0);
@@ -121,9 +125,9 @@ impl App {
 
     pub(crate) fn settings(&mut self, ui: &mut Ui, acts: &mut Vec<Act>, p: Palette) {
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
-        widgets::text(ui, pos2(head.left() + 24.0, head.top() + 36.0), "Settings", 26.0, 750.0, p.text, 300.0);
+        widgets::text(ui, pos2(head.left() + EDGE + 4.0, head.top() + 36.0), "Settings", 26.0, 750.0, p.text, 300.0);
         let (tabs, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
-        let mut x = tabs.left() + 24.0;
+        let mut x = tabs.left() + EDGE + 4.0;
         for (part, name) in [
             (Part::General, "General"),
             (Part::Computer, "This computer"),
@@ -139,18 +143,21 @@ impl App {
             x = pill.rect.right() + 8.0;
         }
         ScrollArea::vertical().id_salt(("settings", self.part as u8)).auto_shrink(false).show(ui, |ui| {
-            Frame::NONE.inner_margin(egui::Margin { left: 24, right: 24, top: 6, bottom: 30 }).show(ui, |ui| {
-                ui.set_max_width(WIDTH + 40.0);
-                match self.part {
-                    Part::General => self.general(ui, p),
-                    Part::Computer => {
-                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                        self.player_settings(ui, acts, p);
+            Frame::NONE.inner_margin(egui::Margin { left: EDGE as i8 + 4, right: 24, top: 6, bottom: 30 }).show(
+                ui,
+                |ui| {
+                    ui.set_max_width(WIDTH + 40.0);
+                    match self.part {
+                        Part::General => self.general(ui, p),
+                        Part::Computer => {
+                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                            self.player_settings(ui, acts, p);
+                        }
+                        Part::Privacy => self.privacy(ui, p),
+                        Part::Help => self.help(ui, acts, p),
                     }
-                    Part::Privacy => self.privacy(ui, p),
-                    Part::Help => self.help(ui, acts, p),
-                }
-            });
+                },
+            );
         });
     }
 
@@ -209,10 +216,10 @@ impl App {
             ui,
             match self.place {
                 Some(Place::Keychain) => {
-                    "Your session is in the system keychain. Hush never writes down what you play or search for."
+                    "Your session is in the system keychain. What you played last comes from Spotify and is kept only encrypted, with the lists Hush remembers. What you search for is never written down."
                 }
                 _ => {
-                    "No system keychain was found, so your session is in a file only your user can read. Hush never writes down what you play or search for."
+                    "No system keychain was found, so your session is in a file only your user can read. What you play or search for is not written down."
                 }
             },
             p,
@@ -343,7 +350,7 @@ impl App {
         if save {
             let key = Secret::new(self.key.trim().to_owned());
             self.key.zeroize();
-            self.engine.save_player_key(self.config.soloist_path.clone(), key);
+            self.engine.save_player_key(None, key);
         }
     }
 
@@ -354,10 +361,11 @@ impl App {
                 "Hush can already control your phone, speakers and the Spotify app. To hear music from this computer without the Spotify app, it uses Soloist, Spotify's own small player.",
                 p,
             );
+            ui.add_space(4.0);
             if ui.add(widgets::primary("Turn on", p)).clicked() {
                 self.config.local_playback = true;
                 self.store();
-                self.engine.start_player(self.config.soloist_path.clone());
+                self.engine.start_player(None);
             }
             return;
         }
@@ -394,7 +402,7 @@ impl App {
                 ui.horizontal(|ui| {
                     // After one refusal Soloist turns down every further attempt until it starts again.
                     if ui.button("Try again").clicked() {
-                        self.engine.start_player(self.config.soloist_path.clone());
+                        self.engine.start_player(None);
                     }
                     self.details(ui, acts);
                 });
@@ -431,7 +439,7 @@ impl App {
                         acts.push(Act::Link(soloist::DOWNLOAD.into()));
                     }
                     if ui.button("Look again").clicked() {
-                        self.engine.start_player(self.config.soloist_path.clone());
+                        self.engine.start_player(None);
                     }
                 });
             }
@@ -442,7 +450,7 @@ impl App {
                     dim(ui, "Not running.", p);
                 }
                 if ui.button("Start").clicked() {
-                    self.engine.start_player(self.config.soloist_path.clone());
+                    self.engine.start_player(None);
                 }
                 if matches!(self.player, Status::Failed(_)) {
                     self.other_key(ui, acts);
@@ -479,23 +487,23 @@ pub(super) fn refusal(code: &str, key_looks_right: Option<bool>) -> (&'static st
 
 const KEYS: &[(&str, &str)] = &[
     ("Space", "Play or pause"),
-    ("Ctrl K  or  /", "Search"),
+    (ctrl!("", "K  or  /"), "Search"),
     ("↑ ↓  Enter", "Choose a row and play it"),
     ("← →", "Back or forward 5 seconds"),
-    ("Ctrl ← →", "Previous or next song"),
-    ("Ctrl ↑ ↓", "Volume"),
+    (ctrl!("", "← →"), "Previous or next song"),
+    (ctrl!("", "↑ ↓"), "Volume"),
     ("L", "Save or remove the current song"),
     ("Q", "Add the chosen song to the queue"),
     ("S,  R", "Shuffle, repeat"),
     ("M", "Mute"),
-    ("N", "Show or hide what is playing"),
+    ("N", "Large cover and what comes next"),
     ("K", "Lyrics"),
-    ("Ctrl B", "Library as names or covers"),
+    ("P", "Small window on top of others, and back"),
     ("Backspace  or  Alt ←", "Go back"),
     ("Alt Home", "Home"),
-    ("Ctrl R", "Reload"),
-    ("Ctrl ,", "Settings"),
-    ("Ctrl Q", "Quit"),
+    (ctrl!("", "R"), "Reload"),
+    (ctrl!("", ","), "Settings"),
+    (ctrl!("", "Q"), "Quit"),
 ];
 
 fn title(ui: &mut Ui, words: &str, size: f32, p: Palette) {
@@ -509,6 +517,7 @@ fn option(ui: &mut Ui, label: &str, detail: &str, on: bool, p: Palette) -> bool 
     let tall = detail.as_ref().map_or(0.0, |d| d.size().y);
     let size = vec2(ui.available_width(), if tall > 0.0 { tall + 44.0 } else { ROW });
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, label));
     let first = if tall > 0.0 { rect.top() + 21.0 } else { rect.center().y };
     widgets::text(ui, pos2(rect.left(), first), label, 13.5, 500.0, p.text, rect.width() - 40.0);

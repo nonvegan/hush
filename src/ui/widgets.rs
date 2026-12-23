@@ -6,7 +6,8 @@ use crate::icons::{self, Icon};
 use crate::model;
 use crate::theme::{self, Palette};
 use eframe::egui::{
-    self, Color32, CursorIcon, Id, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    pos2, vec2,
 };
 
 /// Over a cover, to make a symbol on it readable whatever the picture.
@@ -28,7 +29,7 @@ pub fn text(ui: &Ui, at: Pos2, words: &str, size: f32, weight: f32, color: Color
 pub fn link(ui: &Ui, id: Id, at: Pos2, words: &str, size: f32, weight: f32, color: Color32, width: f32) -> Response {
     let galley = ui.painter().layout_job(theme::line(words, size, weight, color, width));
     let rect = Rect::from_min_size(pos2(at.x, at.y - galley.size().y / 2.0), galley.size());
-    let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let response = press(ui, rect, id);
     response.widget_info(|| WidgetInfo::labeled(Role::Link, true, words));
     ui.painter().galley(rect.min, galley, color);
     if response.hovered() || response.has_focus() {
@@ -38,10 +39,9 @@ pub fn link(ui: &Ui, id: Id, at: Pos2, words: &str, size: f32, weight: f32, colo
 }
 
 /// Ends at `right`, in line with what is below it.
-pub fn show_all(ui: &Ui, id: Id, right: Pos2, p: Palette) -> Response {
-    let words = "Show all";
-    let width = ui.painter().layout_job(theme::line(words, 12.5, 500.0, p.dim, 100.0)).size().x;
-    link(ui, id, right - vec2(width, 0.0), words, 12.5, 500.0, p.dim, 100.0)
+pub fn show_all(ui: &Ui, id: Id, right: Pos2, words: &str, p: Palette) -> Response {
+    let width = ui.painter().layout_job(theme::line(words, 13.0, 500.0, p.dim, 200.0)).size().x;
+    link(ui, id, right - vec2(width, 0.0), words, 13.0, 500.0, p.dim, 200.0)
 }
 
 pub struct Button<'a> {
@@ -52,20 +52,44 @@ pub struct Button<'a> {
 }
 
 pub fn button(ui: &Ui, id: Id, center: Pos2, button: &Button<'_>, p: Palette, behind: Color32) -> Response {
+    tinted(ui, id, center, button, p.dim, p, behind)
+}
+
+/// A button with a colour of its own while nothing points at it.
+pub fn tinted(
+    ui: &Ui,
+    id: Id,
+    center: Pos2,
+    button: &Button<'_>,
+    idle: Color32,
+    p: Palette,
+    behind: Color32,
+) -> Response {
     let rect = Rect::from_center_size(center, vec2(32.0, 32.0));
-    let response = ui.interact(rect, id, Sense::click());
+    let response = press(ui, rect, id);
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, button.on, button.label));
-    let color = if button.on || response.hovered() || response.has_focus() { p.text } else { p.dim };
+    let color = if button.on || response.hovered() || response.has_focus() { p.text } else { idle };
     let size = button.size * if response.is_pointer_button_down_on() { 0.92 } else { 1.0 };
     icons::draw(ui.painter(), button.icon, center, size, color, behind);
     focus(ui, &response, p);
     response.on_hover_text(button.label)
 }
 
+/// Everything that does something when it is clicked shows it with the hand.
+pub fn press(ui: &Ui, rect: Rect, id: Id) -> Response {
+    ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The same for a song, but not for one that Spotify can't play.
+pub fn press_song(ui: &Ui, rect: Rect, id: Id, playable: bool) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    if playable { response.on_hover_cursor(CursorIcon::PointingHand) } else { response }
+}
+
 /// The one solid button: play and pause.
 pub fn round(ui: &Ui, id: Id, center: Pos2, size: f32, icon: Icon, label: &str, p: Palette) -> Response {
     let rect = Rect::from_center_size(center, vec2(size, size));
-    let response = ui.interact(rect, id, Sense::click());
+    let response = press(ui, rect, id);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     // Solid, because it also lies on covers.
     let fill = match (response.hovered(), ui.visuals().dark_mode) {
@@ -102,7 +126,7 @@ pub fn pill(ui: &Ui, id: Id, left: Pos2, label: &str, on: bool, p: Palette) -> R
     let color = if on { p.back } else { p.text };
     let galley = ui.painter().layout_job(theme::line(label, 13.0, 500.0, color, 200.0));
     let area = Rect::from_min_size(left - vec2(0.0, 15.0), vec2(galley.size().x + 26.0, 30.0));
-    let response = ui.interact(area, id, Sense::click());
+    let response = press(ui, area, id);
     response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, label));
     let fill = match (on, response.hovered()) {
         (true, _) => p.text,
@@ -113,6 +137,11 @@ pub fn pill(ui: &Ui, id: Id, left: Pos2, label: &str, on: bool, p: Palette) -> R
     focus(ui, &response, p);
     ui.painter().galley(area.center() - galley.size() / 2.0, galley, color);
     response
+}
+
+/// How long words get in the usual weight.
+pub fn width(ui: &Ui, words: &str, size: f32) -> f32 {
+    ui.painter().layout_job(theme::line(words, size, 400.0, Color32::PLACEHOLDER, f32::INFINITY)).size().x
 }
 
 pub fn pill_width(ui: &Ui, label: &str) -> f32 {
@@ -163,7 +192,7 @@ pub fn slider(
     let x = egui::lerp(line.x_range(), value.clamp(0.0, 1.0));
     let round = thick / 2.0;
     ui.painter().rect_filled(line, round, p.rail);
-    ui.painter().rect_filled(line.with_max_x(x), round, if lit { p.text } else { p.dim });
+    ui.painter().rect_filled(line.with_max_x(x), round, p.text);
     if lit {
         ui.painter().circle_filled(pos2(x, line.center().y), 5.5, p.text);
     }
@@ -195,6 +224,11 @@ impl Art<'_> {
     /// Artists are round, everything else is square.
     pub fn draw(&mut self, ui: &Ui, rect: Rect, cover: Option<&model::Covers>, round: bool) {
         let radius = if round { rect.width() / 2.0 } else { (rect.width() / 14.0).clamp(4.0, 8.0) };
+        self.square(ui, rect, cover, radius);
+    }
+
+    pub fn square(&mut self, ui: &Ui, rect: Rect, cover: Option<&model::Covers>, radius: impl Into<CornerRadius>) {
+        let radius = radius.into();
         let Some(cover) = cover else {
             ui.painter().rect_filled(rect, radius, hollow(self.p));
             let size = (rect.width() * 0.34).min(48.0);
@@ -208,8 +242,10 @@ impl Art<'_> {
             _ => &cover.full,
         };
         match self.covers.get(self.engine, url) {
-            Some(texture) => {
-                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            Some((texture, size)) => {
+                // The middle of it, if it isn't square.
+                let share = vec2(size.y, size.x) / size.max_elem();
+                let uv = Rect::from_center_size(pos2(0.5, 0.5), share);
                 let shape = egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, uv);
                 ui.painter().add(shape);
             }

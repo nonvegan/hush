@@ -1,16 +1,27 @@
 //! State of the window: what is open, what is loaded and what each key does.
 
+/// The name of a shortcut. A Mac has another key for it.
+macro_rules! ctrl {
+    ($before:literal, $key:literal) => {
+        if cfg!(target_os = "macos") { concat!($before, "Cmd ", $key) } else { concat!($before, "Ctrl ", $key) }
+    };
+}
+
 mod bar;
 mod cards;
+mod days;
 mod lists;
 mod lyrics;
-mod now;
+pub(crate) mod mini;
+mod motion;
 mod pages;
-mod side;
+mod player;
+mod playing;
 mod top;
 mod widgets;
 
 use crate::api::{At, Chunk, Repeat, Source, Start, Tab};
+use crate::clock::Clock;
 use crate::config::{Config, Paths, Theme};
 use crate::engine::{Attention, Cmd, Engine, Job, Msg, Playing};
 use crate::lyrics::Lyrics;
@@ -20,7 +31,8 @@ use crate::secret::Place;
 use crate::soloist::{self, Status};
 use crate::startup;
 use crate::theme;
-use eframe::egui::{self, Color32, Key, Modifiers, TextureHandle, Ui};
+use eframe::egui::{self, Color32, Key, Modifiers, PointerButton, TextureHandle, Ui};
+use motion::Step;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -32,12 +44,14 @@ const TYPING_PAUSE: Duration = Duration::from_millis(160);
 const TOAST: Duration = Duration::from_secs(5);
 const MAX_COVERS: usize = 160;
 const COVER_PAUSE: Duration = Duration::from_secs(5);
-/// How many songs the page with every kind of result shows.
+/// How many songs stand below each other among other things.
 const TOP_SONGS: usize = 5;
 /// Songs whose lyrics are kept in memory.
 const MAX_LYRICS: usize = 20;
 /// How long Spotify takes to bring the queue up to date after a change.
 const SETTLE: Duration = Duration::from_millis(1200);
+/// The same for the songs that were played.
+const PLAYED: Duration = Duration::from_secs(4);
 
 pub(crate) struct List {
     pub total: Option<usize>,
@@ -88,6 +102,9 @@ pub(crate) enum Page {
     List(Source, Option<Shelf>),
     Search,
     Settings,
+    /// The song that is playing, with what comes after it.
+    Playing,
+    /// The same, with its words.
     Lyrics,
 }
 
@@ -113,7 +130,7 @@ pub(crate) enum Stage {
     Open,
 }
 
-/// The lyrics of the song on the lyrics page. Never written to disk.
+/// The lyrics of the song that is playing. Never written to disk.
 pub(crate) struct Words {
     pub uri: Text,
     /// Nothing until the answer is here.
@@ -129,20 +146,34 @@ pub(crate) enum Act {
     /// Starts anywhere in a list of songs, with shuffle on.
     Shuffled(Source),
     Select(usize),
+    /// Shows the songs of a group that were played, or hides them again.
+    Unfold(days::Name),
     Enqueue(Text),
     Save(Text, bool),
     Link(String),
+    /// Shows this in place of the open page.
+    Instead(Page),
+    /// Asks Spotify's page for the right to see what was played, or stops waiting for it.
+    Allow(bool),
     /// Opens the folder where Soloist belongs, and creates it first if needed.
     SoloistFolder,
     Copy(String),
+    /// Keeps something at the top of the home page, or no longer.
+    Pin(Shelf),
     /// Narrows a search to one kind of result, or widens it again.
     Tab(Option<Tab>),
-    /// Switches the library between names and covers.
-    Library,
-    /// Shows or hides the column on the right.
+    /// Opens the song that is playing and what comes next, or goes back from there.
     NowPlaying,
     /// Opens the lyrics, or goes back from them.
     Lyrics,
+    /// Goes back from either.
+    Leave,
+    /// Makes the window small and keeps it above others, or brings the large one back.
+    Mini(bool),
+    /// Shows the lyrics in the small window, or no longer.
+    MiniLyrics,
+    /// The same for the large cover.
+    MiniCover,
     /// Looks the lyrics up again.
     Words,
     /// Opens the settings for playing on this computer.
@@ -179,11 +210,11 @@ pub(crate) struct Covers {
 }
 
 impl Covers {
-    fn get(&mut self, engine: &Engine, url: &Text) -> Option<egui::TextureId> {
+    fn get(&mut self, engine: &Engine, url: &Text) -> Option<(egui::TextureId, egui::Vec2)> {
         match self.known.get_mut(url) {
             Some(Cover::Ready(texture, used)) => {
                 *used = self.frame;
-                Some(texture.id())
+                Some((texture.id(), texture.resolution_vec2()))
             }
             Some(Cover::Asked | Cover::Failed) => None,
             Some(Cover::Later(then)) if Instant::now() < *then => None,
@@ -230,6 +261,8 @@ pub struct App {
     /// Lyrics of the last songs, only while Hush runs.
     heard: Vec<(Text, Lyrics)>,
     follow: lyrics::Follow,
+    motion: motion::Motion,
+    pub(crate) mini: mini::Mini,
     pub(crate) part: Part,
     /// Signing out was clicked once.
     pub(crate) leaving: bool,
@@ -248,14 +281,22 @@ pub struct App {
     pub(crate) tab: Option<Tab>,
     /// Cards next to each other on the open page. One in a list of songs.
     pub(crate) columns: usize,
-    /// Whether the window is wide enough for the column on the right.
-    pub(crate) roomy: bool,
+    /// How many songs the page with every kind of result shows.
+    pub(crate) tops: usize,
+    /// What the keyboard can choose among what was played, as it was drawn last.
+    pub(crate) lines: Vec<days::Line>,
+    pub(crate) unfolded: HashSet<days::Name>,
+    pub(crate) clock: Clock,
+    /// The middle of the library, where messages appear.
+    middle: f32,
     /// The volume to go back to.
     unmuted: u8,
     /// When the queue has to be asked for again, even if nothing else happens until then.
     due: Option<Instant>,
     /// A list to play as soon as its first songs are here.
     starting: Option<(Source, Instant)>,
+    /// The page in the browser that asks for more rights, while Hush waits for it.
+    pub(crate) allowing: Option<String>,
     pub(crate) focus_search: bool,
     pub(crate) toast: Option<(String, Instant)>,
     pub(crate) player: Status,
@@ -291,6 +332,8 @@ impl App {
             words: None,
             heard: Vec::new(),
             follow: Default::default(),
+            motion: Default::default(),
+            mini: Default::default(),
             part: Part::General,
             leaving: false,
             covers: Covers::default(),
@@ -302,10 +345,15 @@ impl App {
             shown: "".into(),
             tab: None,
             columns: 1,
-            roomy: false,
+            tops: TOP_SONGS,
+            lines: Vec::new(),
+            unfolded: HashSet::new(),
+            clock: Clock::read(),
+            middle: 0.0,
             unmuted: 50,
             due: None,
             starting: None,
+            allowing: None,
             focus_search: false,
             toast: None,
             player: Status::Off,
@@ -335,6 +383,16 @@ impl App {
         }
     }
 
+    fn pin(&mut self, shelf: Shelf) {
+        let pinned = &mut self.config.pinned;
+        match pinned.iter().position(|s| s.uri() == shelf.uri()) {
+            Some(at) => drop(pinned.remove(at)),
+            None if pinned.len() < cards::TILES => pinned.push(shelf),
+            None => return,
+        }
+        self.store();
+    }
+
     pub(crate) fn say(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), Instant::now()));
     }
@@ -350,6 +408,7 @@ impl App {
             _ => Attention::Focused,
         });
         self.hidden = attention == Attention::Hidden;
+        self.mini.watch(ctx);
         self.engine.attention(attention);
     }
 
@@ -357,12 +416,21 @@ impl App {
         match msg {
             Msg::LoginLink(link) => {
                 ctx.open_url(egui::OpenUrl::new_tab(&link));
-                self.stage = Stage::Welcome { waiting: Some(link), trouble: None };
+                if matches!(self.stage, Stage::Open) {
+                    self.allowing = Some(link);
+                } else {
+                    self.stage = Stage::Welcome { waiting: Some(link), trouble: None };
+                }
+            }
+            Msg::LoginFailed(why) if matches!(self.stage, Stage::Open) => {
+                self.allowing = None;
+                self.say(why);
             }
             Msg::LoginFailed(why) => self.stage = Stage::Welcome { waiting: None, trouble: Some(why) },
             Msg::SignedIn(place) => {
                 self.place = Some(place);
-                self.stage = Stage::Open;
+                self.allowing = None;
+                let before = std::mem::replace(&mut self.stage, Stage::Open);
                 // Nothing of an earlier account.
                 self.lists.clear();
                 self.saved.clear();
@@ -370,13 +438,17 @@ impl App {
                 // For the home page, also if the window isn't open yet.
                 self.want(&Source::Playlists, 0..1);
                 self.want(&Source::Albums, 0..1);
-                if self.config.local_playback {
-                    self.engine.start_player(self.config.soloist_path.clone());
+                self.want(&Source::Recent, 0..1);
+                // After allowing more, the player still runs and may be playing.
+                if self.config.local_playback && !matches!(before, Stage::Open) {
+                    self.engine.start_player(None);
                 }
             }
             Msg::SignedOut => {
                 let trouble = matches!(self.stage, Stage::Open).then(|| Error::SignedOut.to_string());
                 self.leave();
+                // Otherwise it goes on playing, and phones still find it.
+                self.engine.stop_player();
                 self.stage = Stage::Welcome { waiting: None, trouble };
             }
             Msg::Chunk(chunk) => self.fill(chunk),
@@ -452,10 +524,13 @@ impl App {
 
     /// Forgets everything that belongs to the account.
     fn leave(&mut self) {
+        self.allowing = None;
         self.lists.clear();
         self.saved.clear();
         self.words = None;
         self.heard.clear();
+        self.lines.clear();
+        self.unfolded.clear();
         self.leaving = false;
         self.covers = Covers::default();
         self.now = Playing::default();
@@ -473,6 +548,10 @@ impl App {
 
     pub(crate) fn sign_out(&mut self) {
         self.engine.sign_out();
+        // They say what this account listens to.
+        if !std::mem::take(&mut self.config.pinned).is_empty() {
+            self.store();
+        }
         self.leave();
         self.stage = Stage::Welcome { waiting: None, trouble: None };
     }
@@ -495,6 +574,19 @@ impl App {
                 list.total = Some(list.slots.len());
             }
             self.requeue();
+            if before.is_some() {
+                self.replay();
+            }
+        }
+    }
+
+    /// The song before is among those that were played now.
+    fn replay(&mut self) {
+        for source in [Source::Recent, Source::Played] {
+            if let Some(list) = self.lists.get_mut(&source).filter(|l| l.failed != Some(Error::Permission)) {
+                list.renew();
+                list.hold = Some(Instant::now() + PLAYED);
+            }
         }
     }
 
@@ -595,6 +687,7 @@ impl App {
     pub(crate) fn source(&self) -> Option<Source> {
         match &self.view().page {
             Page::List(source, _) => Some(source.clone()),
+            Page::Playing => Some(Source::Queue),
             Page::Search if !self.shown.is_empty() => Some(Source::Search(self.shown.clone(), self.kind())),
             _ => None,
         }
@@ -621,12 +714,36 @@ impl App {
         if let Page::List(source, _) = &page {
             self.freshen(&source.clone());
         }
+        if page == Page::Home {
+            self.freshen(&Source::Recent);
+        }
         self.views.truncate(self.at + 1);
         self.views.push(View { page, selected: None });
         if self.views.len() > 60 {
             self.views.remove(0);
         }
         self.at = self.views.len() - 1;
+    }
+
+    /// Opens one of the two views of the song that is playing, or goes back if it is open.
+    fn show(&mut self, page: Page) {
+        if self.view().page == page {
+            return self.leave_song();
+        }
+        if page == Page::Playing {
+            self.freshen(&Source::Queue);
+        }
+        if self.large() {
+            // From one to the other. Going back leads to where both were opened.
+            let at = self.at;
+            self.views[at] = View { page, selected: None };
+        } else {
+            self.open(page);
+        }
+    }
+
+    fn leave_song(&mut self) {
+        if self.at == 0 { self.open(Page::Home) } else { self.act(Do::Back) }
     }
 
     fn freshen(&mut self, source: &Source) {
@@ -641,9 +758,11 @@ impl App {
     /// The window is about to be seen again, maybe after days.
     pub(crate) fn back(&mut self) {
         self.follow = Default::default();
+        self.motion = Default::default();
+        self.clock = Clock::read();
         self.autostart = startup::on();
         self.want_heart();
-        let sources = [self.source(), Some(Source::Playlists), Some(Source::Albums)];
+        let sources = [self.source(), Some(Source::Playlists), Some(Source::Albums), Some(Source::Recent)];
         sources.iter().flatten().for_each(|source| self.freshen(source));
     }
 
@@ -652,12 +771,20 @@ impl App {
         self.pick_device && matches!(self.stage, Stage::Open)
     }
 
+    /// What the taskbar and the window switcher show.
+    pub(crate) fn window_title(&self) -> String {
+        let parts = self.now.track.iter().flat_map(|track| [&*track.by, &*track.name]);
+        let title = parts.filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" - ");
+        if title.is_empty() { "Hush".into() } else { title.replace(char::is_control, "") }
+    }
+
     pub(crate) fn glance(&self) {
         self.engine.send(Cmd::Refresh);
     }
 
     fn reload(&mut self) {
-        let sources = [self.source(), Some(Source::Playlists)];
+        let home = [Source::Playlists, Source::Recent, Source::TopSongs, Source::TopArtists, Source::Albums];
+        let sources = [self.source()].into_iter().chain(home.map(Some)).collect::<Vec<_>>();
         for source in sources.iter().flatten() {
             if let Some(list) = self.lists.get_mut(source) {
                 list.renew();
@@ -674,16 +801,12 @@ impl App {
                 Act::PlayAll(source, shelf) => self.play_all(&source, shelf),
                 Act::Shuffled(source) => self.play_shuffled(&source),
                 Act::Tab(tab) => self.choose_tab(tab),
-                Act::Library => {
-                    self.config.narrow_library = !self.config.narrow_library;
-                    self.store();
-                }
-                Act::NowPlaying => {
-                    self.config.hide_now_playing = !self.config.hide_now_playing;
-                    self.store();
-                }
-                Act::Lyrics if self.view().page == Page::Lyrics => self.act(Do::Back),
-                Act::Lyrics => self.open(Page::Lyrics),
+                Act::NowPlaying => self.show(Page::Playing),
+                Act::Lyrics => self.show(Page::Lyrics),
+                Act::Leave => self.leave_song(),
+                Act::Mini(small) => self.resize(ctx, small),
+                Act::MiniLyrics => self.mini_lyrics(ctx),
+                Act::MiniCover => self.mini_cover(ctx),
                 Act::Words => self.words = None,
                 Act::ThisComputer => {
                     self.part = Part::Computer;
@@ -692,6 +815,11 @@ impl App {
                 Act::Select(index) => {
                     let at = self.at;
                     self.views[at].selected = Some(index);
+                }
+                Act::Unfold(name) => {
+                    if !self.unfolded.remove(&name) {
+                        self.unfolded.insert(name);
+                    }
                 }
                 Act::Enqueue(uri) => {
                     self.engine.send(Cmd::Enqueue(uri));
@@ -704,12 +832,28 @@ impl App {
                         self.lists.remove(&Source::Liked);
                     }
                 }
+                Act::Instead(page) => {
+                    if let Page::List(source, _) = &page {
+                        self.freshen(source);
+                    }
+                    let at = self.at;
+                    self.views[at] = View { page, selected: None };
+                }
+                Act::Allow(true) => {
+                    let id = self.config.client_id.clone();
+                    self.engine.sign_in(&id, !self.config.no_cache);
+                }
+                Act::Allow(false) => {
+                    self.engine.cancel_sign_in();
+                    self.allowing = None;
+                }
                 Act::Link(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
                 Act::SoloistFolder => {
                     if let Err(e) = soloist::open_folder() {
                         self.say(format!("Could not open the folder: {}", e.kind()));
                     }
                 }
+                Act::Pin(shelf) => self.pin(shelf),
                 Act::Copy(text) => {
                     ctx.copy_text(text);
                     self.say("Copied");
@@ -871,8 +1015,11 @@ impl App {
             None => {
                 let loaded = list.slots[index..].iter().take(100).take_while(|s| s.is_some());
                 let count = loaded.clone().count();
+                let mut seen = HashSet::new();
                 let songs = loaded
                     .filter_map(|s| match s {
+                        // What was played may have the same song many times.
+                        Some(Item::Track(t)) if *source == Source::Played && !seen.insert(&t.uri) => None,
                         Some(Item::Track(t)) if t.playable => Some(t.uri.clone()),
                         _ => None,
                     })
@@ -898,34 +1045,31 @@ impl App {
         if hit(command, Key::K) || hit(command, Key::F) || hit(command, Key::L) {
             self.focus_search = true;
         }
-        for (key, step) in [(Key::ArrowUp, 5i16), (Key::ArrowDown, -5)] {
-            if hit(command, key)
-                && let Some(volume) = self.now.volume
-            {
-                self.act(Do::Volume((i16::from(volume) + step).clamp(0, 100) as u8));
-            }
-        }
+        self.volume_keys(ctx);
         if hit(command, Key::R) {
             self.reload();
         }
         if hit(command, Key::Comma) {
             self.open(Page::Settings);
         }
-        if hit(command, Key::B) {
-            self.run(ctx, vec![Act::Library]);
-        }
         if hit(Modifiers::ALT, Key::Home) {
             self.open(Page::Home);
+        }
+        // The buttons on the side of a mouse.
+        for (button, what) in [(PointerButton::Extra1, Do::Back), (PointerButton::Extra2, Do::Forward)] {
+            if ctx.input(|i| i.pointer.button_pressed(button)) {
+                // Or typing would go on in the search field of a page that is gone.
+                ctx.memory_mut(|m| m.stop_text_input());
+                self.act(what);
+            }
         }
         // In a text field these move the cursor by words.
         let typing = ctx.text_edit_focused();
         if !typing {
-            for (modifiers, key, what) in [
-                (command, Key::ArrowRight, Do::Next),
-                (command, Key::ArrowLeft, Do::Previous),
-                (Modifiers::ALT, Key::ArrowLeft, Do::Back),
-                (Modifiers::ALT, Key::ArrowRight, Do::Forward),
-            ] {
+            self.skip_keys(ctx);
+            for (modifiers, key, what) in
+                [(Modifiers::ALT, Key::ArrowLeft, Do::Back), (Modifiers::ALT, Key::ArrowRight, Do::Forward)]
+            {
                 if hit(modifiers, key) {
                     self.act(what);
                 }
@@ -938,7 +1082,12 @@ impl App {
         if let Some(source) = self.source().filter(|_| searching || !focused) {
             let mut last = self.lists.get(&source).map_or(0, |l| l.slots.len()).saturating_sub(1);
             if self.view().page == Page::Search && self.tab.is_none() {
-                last = last.min(TOP_SONGS - 1);
+                last = last.min(self.tops.max(1) - 1);
+            }
+            // There the songs are part of groups.
+            let days = source == Source::Recent;
+            if days {
+                last = self.lines.len().saturating_sub(1);
             }
             let columns = self.columns;
             let selected = self.view().selected;
@@ -977,12 +1126,22 @@ impl App {
             if (searching || selected.is_some()) && hit(Modifiers::NONE, Key::Enter) {
                 if searching && !self.settled() {
                     self.hasty = true;
+                } else if days {
+                    match self.lines.get(row).cloned() {
+                        Some(days::Line::Group(name)) => self.run(ctx, vec![Act::Unfold(name)]),
+                        Some(days::Line::Song(source, index)) => self.play(&source, index),
+                        None => {}
+                    }
                 } else {
                     self.play(&source, row);
                 }
             }
             if !typing && !focused {
-                let chosen = match self.lists.get(&source).and_then(|l| l.slots.get(selected?)) {
+                let (source, at) = match selected.and_then(|row| self.lines.get(row)).filter(|_| days) {
+                    Some(days::Line::Song(source, index)) => (source, Some(*index)),
+                    _ => (&source, selected.filter(|_| !days)),
+                };
+                let chosen = match self.lists.get(source).and_then(|l| l.slots.get(at?)) {
                     Some(Some(Item::Track(t))) if t.playable => Some(t.uri.clone()),
                     _ => None,
                 };
@@ -996,14 +1155,8 @@ impl App {
         if typing {
             return;
         }
-        // A control with the focus keeps the space bar and the arrows. Letters mean the same everywhere.
-        if !focused {
-            if self.view().page == Page::Lyrics {
-                self.lyric_keys(ctx);
-            }
-            if hit(Modifiers::NONE, Key::Space) {
-                self.act(Do::Toggle);
-            }
+        if !focused && self.view().page == Page::Lyrics {
+            self.lyric_keys(ctx);
         }
         if hit(Modifiers::NONE, Key::Slash) {
             self.focus_search = true;
@@ -1011,20 +1164,47 @@ impl App {
         if hit(Modifiers::NONE, Key::K) && (self.now.track.is_some() || self.view().page == Page::Lyrics) {
             self.run(ctx, vec![Act::Lyrics]);
         }
-        if hit(Modifiers::NONE, Key::S) {
-            self.act(Do::Shuffle);
-        }
-        if hit(Modifiers::NONE, Key::R) {
-            self.act(Do::Repeat);
-        }
-        if hit(Modifiers::NONE, Key::M) {
-            self.act(Do::Mute);
-        }
         if hit(Modifiers::NONE, Key::N) {
             self.run(ctx, vec![Act::NowPlaying]);
         }
+        if hit(Modifiers::NONE, Key::P) {
+            self.run(ctx, vec![Act::Mini(true)]);
+        }
         if hit(Modifiers::NONE, Key::Backspace) {
             self.act(Do::Back);
+        }
+        self.song_keys(ctx);
+    }
+
+    fn volume_keys(&mut self, ctx: &egui::Context) {
+        for (key, step) in [(Key::ArrowUp, 5i16), (Key::ArrowDown, -5)] {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key))
+                && let Some(volume) = self.now.volume
+            {
+                self.act(Do::Volume((i16::from(volume) + step).clamp(0, 100) as u8));
+            }
+        }
+    }
+
+    fn skip_keys(&mut self, ctx: &egui::Context) {
+        for (key, what) in [(Key::ArrowRight, Do::Next), (Key::ArrowLeft, Do::Previous)] {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
+                self.act(what);
+            }
+        }
+    }
+
+    /// A control with the focus keeps the space bar and the arrows. Letters mean the same everywhere.
+    fn song_keys(&mut self, ctx: &egui::Context) {
+        let hit = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        let focused = ctx.memory(|m| m.focused()).is_some();
+        if !focused && hit(Modifiers::NONE, Key::Space) {
+            self.act(Do::Toggle);
+        }
+        for (key, what) in [(Key::S, Do::Shuffle), (Key::R, Do::Repeat), (Key::M, Do::Mute)] {
+            if hit(Modifiers::NONE, key) {
+                self.act(what);
+            }
         }
         if let Some(track) = self.now.track.clone() {
             let position = self.now.position();
@@ -1084,26 +1264,42 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
             self.quit = true;
         }
+        if self.hidden || !matches!(self.stage, Stage::Open) {
+            // The first page that is seen afterwards just stands there.
+            self.motion = Default::default();
+        }
+        if self.outgrown() {
+            self.resize(&ctx, false);
+        }
         match self.stage {
             Stage::Resuming => self.blank(ui),
             Stage::Welcome { .. } => self.welcome(ui),
+            Stage::Open if self.mini.on => {
+                self.search(&ctx);
+                self.start_waiting();
+                if !self.mini_words() {
+                    self.follow = Default::default();
+                }
+                let mut acts = Vec::new();
+                self.mini_keys(&ctx, &mut acts);
+                self.small(ui, &mut acts);
+                self.run(&ctx, acts);
+            }
             Stage::Open => {
                 self.keys(&ctx);
                 self.search(&ctx);
                 self.start_waiting();
                 self.catch_up();
-                self.roomy = ui.available_width() >= 1080.0;
+                if self.focus_search && self.large() {
+                    self.open(Page::Search);
+                }
                 if self.view().page != Page::Lyrics {
                     // Lyrics always open at the line that is being sung.
                     self.follow = Default::default();
                 }
                 let mut acts = Vec::new();
-                // First, so that the Tab key starts there.
-                self.top(ui, &mut acts);
-                self.bar(ui, &mut acts);
-                self.side(ui, &mut acts);
-                self.now_playing(ui, &mut acts);
-                self.main(ui, &mut acts);
+                self.columns = 1;
+                self.divide(ui, &mut acts);
                 self.run(&ctx, acts);
             }
         }
@@ -1114,10 +1310,42 @@ impl App {
                 None => self.due = None,
             }
         }
-        // The clock moves once a second. Between ticks nothing is drawn at all.
+        // The clock moves once a second. In between only the bars beside what plays move.
         if self.now.playing && self.dragging.is_none() {
             ctx.request_repaint_after(Duration::from_millis(1000 - self.now.position() % 1000 + 5));
         }
+    }
+
+    /// Draws every part of the window, in the order in which the Tab key goes through them.
+    fn divide(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let p = theme::palette(ui);
+        let window = ui.max_rect();
+        let column = player::column(window.size());
+        let (library, player) = match column {
+            Some(width) => window.split_left_right_at_x(window.right() - width),
+            None => window.split_top_bottom_at_y(window.bottom() - bar::HEIGHT),
+        };
+        self.middle = library.center().x;
+        if column.is_some() && self.large() {
+            self.motion.follow(ui, self.at, &self.views[self.at].page, true);
+            region(ui, "player", player, p.side, |ui| self.player(ui, acts, p));
+            region(ui, "cover", library, p.side, |ui| self.large_cover(ui, acts, p));
+            return self.motion.veil(ui, Step::Cover, library, p.side);
+        }
+        let (top, main) = library.split_top_bottom_at_y(library.top() + if column.is_some() { 72.0 } else { 56.0 });
+        region(ui, "top", top, p.back, |ui| self.top(ui, acts, p));
+        // Not before, as the search field opens its page while it is drawn.
+        self.motion.follow(ui, self.at, &self.views[self.at].page, column.is_some());
+        match column {
+            Some(_) => region(ui, "player", player, p.side, |ui| self.player(ui, acts, p)),
+            None => region(ui, "bar", player, p.side, |ui| self.bar(ui, acts, p)),
+        }
+        region(ui, "main", main, p.back, |ui| {
+            let coming = egui::UiBuilder::new().max_rect(main.translate(self.motion.shift(ui)));
+            ui.scope_builder(coming, |ui| self.main(ui, acts, p));
+        });
+        self.motion.veil(ui, Step::Page, main, p.back);
+        self.motion.veil(ui, Step::Cover, library, p.back);
     }
 
     fn start_waiting(&mut self) {
@@ -1161,11 +1389,12 @@ impl App {
         let (fill, ink) =
             if dark { (theme::LIGHT.chosen, theme::LIGHT.text) } else { (theme::DARK.back, theme::DARK.text) };
         egui::Area::new(egui::Id::unique("toast"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -104.0])
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(egui::pos2(self.middle, ctx.content_rect().bottom() - if self.mini.on { 12.0 } else { 104.0 }))
             .order(egui::Order::Tooltip)
             .interactable(false)
             .show(ctx, |ui| {
-                ui.set_max_width(460.0);
+                ui.set_max_width(460f32.min(ctx.content_rect().width() - 24.0));
                 egui::Frame::NONE.fill(fill).corner_radius(8).inner_margin(egui::Margin::symmetric(14, 9)).show(
                     ui,
                     |ui| {
@@ -1177,6 +1406,16 @@ impl App {
     }
 }
 
+/// A part of the window with a colour of its own. Nothing in it is drawn or clicked outside of it.
+fn region(ui: &mut Ui, name: &str, rect: egui::Rect, fill: Color32, add: impl FnOnce(&mut Ui)) {
+    ui.painter().rect_filled(rect, 0.0, fill);
+    ui.scope_builder(egui::UiBuilder::new().id_salt(name).max_rect(rect), |ui| {
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        add(ui);
+    });
+}
+
 /// A random number below `end`.
 fn below(end: usize) -> usize {
     let mut bytes = [0; 8];
@@ -1186,7 +1425,7 @@ fn below(end: usize) -> usize {
 
 /// The page of an album, artist or playlist.
 pub(crate) fn shelf_page(shelf: &Shelf) -> Page {
-    Page::List(cards::source_of(shelf), Some(shelf.clone()))
+    Page::List(cards::source_of(shelf), (shelf.kind != Kind::Liked).then(|| shelf.clone()))
 }
 
 /// The colour behind cover art that hasn't arrived.

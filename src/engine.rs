@@ -33,6 +33,12 @@ const RUN: usize = 100;
 /// How long the end of the program waits for something that must be stored.
 const LAST_WAIT: Duration = Duration::from_secs(3);
 
+/// Spotify forgets all but the last 50 songs, which is a bit more than two hours of music.
+const REMEMBER: Duration = Duration::from_secs(3600);
+
+/// Where songs were played from, with the time, under this name in the cache.
+const RECENTS: &str = "recents 2";
+
 #[derive(Clone, Debug)]
 pub struct Playing {
     pub track: Option<Track>,
@@ -116,6 +122,8 @@ pub enum Job {
     Saved(Text),
     Save(Text, bool),
     Lyrics(Box<Track>),
+    /// Writes down what was played, before Spotify forgets it.
+    Remember,
 }
 
 pub struct Picture {
@@ -243,6 +251,26 @@ pub enum Attention {
     Focused,
 }
 
+/// Covers as files, for a program that decodes pictures itself.
+#[derive(Clone)]
+pub struct CoverFiles {
+    cache: Cache,
+    net: Net,
+}
+
+impl CoverFiles {
+    /// Waits for the internet if it isn't kept from before.
+    pub fn get(&self, url: &str) -> Result<Vec<u8>, Error> {
+        let name = cover_name(url);
+        if let Some(bytes) = self.cache.get(&name) {
+            return Ok(bytes);
+        }
+        let bytes = self.net.image(url)?;
+        self.cache.put(&name, &bytes);
+        Ok(bytes)
+    }
+}
+
 pub struct Engine {
     pub inbox: Receiver<Msg>,
     commands: Sender<Cmd>,
@@ -264,6 +292,8 @@ pub struct Engine {
     notes: soloist::Notes,
     /// Ends whatever the keeper is waiting for.
     closing: Arc<AtomicBool>,
+    /// Ends the hourly look at what was played.
+    _hours: Sender<()>,
 }
 
 /// What the player on this computer should do. Carried out one after the other, away from the
@@ -307,7 +337,9 @@ impl Keeper {
                 Order::Stop => self.stop(),
                 Order::Erase => {
                     self.stop();
-                    self.home.erase();
+                    if let Some(left) = self.home.erase() {
+                        self.out.send(Msg::Problem(format!("Please delete this folder yourself: {}", left.display())));
+                    }
                 }
             }
         }
@@ -367,12 +399,20 @@ impl Engine {
             let _ = done.send(());
         });
         let (saves, hearts) = mpsc::channel();
+        let (hours, over) = mpsc::channel::<()>();
+        let jobs = Stack::new();
+        let hourly = jobs.clone();
+        thread::spawn(move || {
+            while over.recv_timeout(REMEMBER) == Err(RecvTimeoutError::Timeout) {
+                hourly.push(Job::Remember);
+            }
+        });
         let theirs = out.clone();
         thread::spawn(move || save(&hearts, &theirs));
         let mut engine = Self {
             inbox,
             commands,
-            jobs: Stack::new(),
+            jobs,
             pictures: Stack::new(),
             api,
             attention: Arc::new(AtomicU8::new(Attention::Focused as u8)),
@@ -389,6 +429,7 @@ impl Engine {
             keeper: None,
             notes: soloist::Notes::default(),
             closing: Arc::default(),
+            _hours: hours,
         };
         let keeper = Keeper {
             home: engine.home(),
@@ -430,7 +471,7 @@ impl Engine {
             let cache = engine.cache.clone();
             thread::spawn(move || {
                 while let Some(url) = pictures.pop() {
-                    let name = format!("cover {url}");
+                    let name = cover_name(&url);
                     if let Some(picture) = cache.get(&name).and_then(|bytes| paint(url.clone(), &bytes)) {
                         out.send(Msg::Picture(picture));
                         continue;
@@ -485,6 +526,10 @@ impl Engine {
         self.pictures.drop_oldest(WAITING)
     }
 
+    pub fn covers(&self) -> CoverFiles {
+        CoverFiles { cache: self.cache.clone(), net: self.net.clone() }
+    }
+
     pub fn attention(&self, now: Attention) {
         let before = self.attention.swap(now as u8, Ordering::Relaxed);
         let hidden = Attention::Hidden as u8;
@@ -527,7 +572,16 @@ impl Engine {
             match login.finish(&net, &cancel) {
                 Ok(tokens) => {
                     let out = out.clone();
+                    let cancelled = cancel.clone();
                     let _ = chores.send(Some(Box::new(move || {
+                        // Cancelled, or signed out, while Spotify was still answering.
+                        if cancelled.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        // Asked for more permissions while signed in.
+                        if let Some(before) = current(&shared) {
+                            before.retire();
+                        }
                         match Session::start(net.clone(), &client_id, vault.clone(), tokens) {
                             Ok((session, place)) => {
                                 // What is there may belong to another account.
@@ -563,17 +617,22 @@ impl Engine {
 
     /// Forgets the session, the local player's session and everything still queued.
     pub fn sign_out(&mut self) {
+        self.cancel_sign_in();
         self.order(Order::Erase);
         self.jobs.clear();
         self.pictures.clear();
         let api = self.api.write().unwrap_or_else(|e| e.into_inner()).take();
-        let (cache, vault) = (self.cache.clone(), self.vault.clone());
+        let (cache, vault, out) = (self.cache.clone(), self.vault.clone(), self.out.clone());
         self.chore(move || {
             match api {
                 Some(api) => api.forget(),
                 None => vault.clear(),
             }
             cache.erase(&vault);
+            if vault.load().is_some() {
+                let how = "To be safe, remove Hush on your Spotify account page.";
+                out.send(Msg::Problem(format!("The session could not be deleted from this computer. {how}")));
+            }
         });
         self.send(Cmd::SignedOut);
     }
@@ -676,24 +735,37 @@ fn save(wishes: &Receiver<(Text, bool)>, out: &Out) {
 fn load(api: &Arc<Api>, job: Job, out: &Out, cache: &Cache) {
     match job {
         Job::Chunk(source, offset) => {
-            let name = source.lasting().then(|| format!("list 1 {source:?} {offset}"));
-            if let Some(bytes) = name.as_ref().and_then(|name| cache.get(name))
-                && let Ok((total, items)) = serde_json::from_slice(&bytes)
-            {
-                out.tell(api, Msg::Chunk(Chunk { source: source.clone(), offset, total, items, old: true }));
+            // All come with one answer. Once they are here, what was kept is no news.
+            let with: &[Source] = match source {
+                Source::Recent if api.remembers() => &[],
+                Source::Recent => &[Source::Often, Source::Recent, Source::Played],
+                _ => std::slice::from_ref(&source),
+            };
+            for source in with {
+                if let Some(bytes) = name(source, offset).and_then(|name| cache.get(&name))
+                    && let Ok((total, items)) = serde_json::from_slice(&bytes)
+                {
+                    out.tell(api, Msg::Chunk(Chunk { source: source.clone(), offset, total, items, old: true }));
+                }
+            }
+            if matches!(source, Source::Recent | Source::Played) {
+                recall(api, cache);
             }
             match api.chunk(&source, offset) {
-                Ok(chunks) => {
-                    for chunk in chunks {
-                        let bytes = name.is_some().then(|| serde_json::to_vec(&(chunk.total, &chunk.items)));
-                        out.tell(api, Msg::Chunk(chunk));
-                        if let (Some(name), Some(Ok(bytes))) = (&name, bytes) {
-                            cache.put_if(name, &bytes, || current(&out.api).is_some_and(|now| Arc::ptr_eq(&now, api)));
-                        }
-                    }
-                }
+                Ok(chunks) => deliver(api, chunks, out, cache),
                 Err(Error::SignedOut) => out.ended(api),
                 Err(e) => out.tell(api, Msg::ChunkFailed(source, offset, e)),
+            }
+        }
+        // Quiet as well, and only if it worked before: nothing may be waiting for it.
+        Job::Remember => {
+            recall(api, cache);
+            if api.remembers() {
+                match api.chunk(&Source::Recent, 0) {
+                    Ok(chunks) => deliver(api, chunks, out, cache),
+                    Err(Error::SignedOut) => out.ended(api),
+                    Err(_) => {}
+                }
             }
         }
         // Only fills in the heart, so a failure stays quiet.
@@ -707,7 +779,46 @@ fn load(api: &Arc<Api>, job: Job, out: &Out, cache: &Cache) {
     }
 }
 
-/// Decodes a cover. The decoder is memory-safe, and oversized pictures are refused first.
+fn cover_name(url: &str) -> String {
+    format!("cover {url}")
+}
+
+/// The name of a part of a list in the cache.
+fn name(source: &Source, offset: usize) -> Option<String> {
+    source.lasting().then(|| format!("list 1 {source:?} {offset}"))
+}
+
+/// Brings back what was played, as it was at the end of the last start.
+fn recall(api: &Api, cache: &Cache) {
+    if !api.remembers() {
+        let places = cache.get(RECENTS).and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let songs = name(&Source::Played, 0).and_then(|name| cache.get(&name));
+        let songs = songs.and_then(|bytes| serde_json::from_slice::<(usize, _)>(&bytes).ok());
+        api.recall(places.unwrap_or_default(), songs.unwrap_or_default().1);
+    }
+}
+
+/// Hands an answer to the window, and keeps it for the next start.
+fn deliver(api: &Arc<Api>, chunks: Vec<Chunk>, out: &Out, cache: &Cache) {
+    let keep = |name: &str, bytes: &[u8]| {
+        cache.put_if(name, bytes, || current(&out.api).is_some_and(|now| Arc::ptr_eq(&now, api)));
+    };
+    for chunk in chunks {
+        let name = name(&chunk.source, chunk.offset);
+        let bytes = name.is_some().then(|| serde_json::to_vec(&(chunk.total, &chunk.items)));
+        if chunk.source == Source::Recent
+            && let Ok(bytes) = serde_json::to_vec(&api.recents())
+        {
+            keep(RECENTS, &bytes);
+        }
+        out.tell(api, Msg::Chunk(chunk));
+        if let (Some(name), Some(Ok(bytes))) = (name, bytes) {
+            keep(&name, &bytes);
+        }
+    }
+}
+
+/// Decodes a cover. Oversized pictures are refused first.
 fn paint(url: Text, bytes: &[u8]) -> Option<Picture> {
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
@@ -1090,6 +1201,8 @@ impl From<Heard> for Track {
             cover,
             ms: heard.ms,
             added: "".into(),
+            at: 0,
+            from: None,
             explicit: heard.explicit,
         }
     }

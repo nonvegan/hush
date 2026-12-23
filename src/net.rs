@@ -11,6 +11,8 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 pub const API: &str = "https://api.spotify.com/v1";
 /// Only asked if the user turned lyrics on.
+/// Names what the API leaves out: Spotify's own playlists and mixes. Made for link previews.
+const PREVIEW: &str = "https://open.spotify.com/oembed?url=";
 const LYRICS: &str = "https://lrclib.net/api/get?";
 pub const ACCOUNTS: &str = "https://accounts.spotify.com";
 
@@ -43,6 +45,8 @@ pub enum Error {
     /// The sign-in is gone. Only signing in again helps.
     SignedOut,
     Forbidden(String),
+    /// The user hasn't allowed this yet. Signing in again asks for it.
+    Permission,
     NoDevice,
     /// Too many requests. Seconds to wait.
     Slow(u64),
@@ -77,6 +81,7 @@ impl fmt::Display for Error {
                 "Spotify refused this. It needs Premium, and your account must be allowed in the app's User Management.",
             ),
             Self::Forbidden(why) => write!(f, "Spotify refused this: {why}"),
+            Self::Permission => f.write_str("Spotify needs your permission for this."),
             Self::NoDevice => f.write_str("Nothing to play on. Pick a device first."),
             Self::Slow(s) => write!(f, "Spotify asked to slow down. Try again in {s} s."),
             Self::Quota(s) => write!(
@@ -169,9 +174,23 @@ impl Net {
             self.agent.run(request.body(bytes).map_err(|_| Error::Blocked)?)
         };
         let mut answer = self.noted(method.name(), url, started, answer)?;
-        let retry_after = answer.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse().ok());
+        let retry_after = retry_after(answer.headers());
         let body = answer.body_mut().with_config().limit(JSON_LIMIT).read_to_vec().map_err(|_| Error::Offline)?;
         Ok(Response { status: answer.status().as_u16(), retry_after, body })
+    }
+
+    /// The name and the cover of a playlist, as anyone sees them. Sent without the access token.
+    pub fn preview(&self, uri: &str) -> Result<Vec<u8>, Error> {
+        let url = format!("{PREVIEW}{}", encode(uri));
+        let request = Request::builder().uri(self.route(&url)).body(()).map_err(|_| Error::Blocked)?;
+        let started = Instant::now();
+        let mut answer = self.noted("GET", &url, started, self.agent.run(request))?;
+        let wait = retry_after(answer.headers());
+        match answer.status().as_u16() {
+            200 => answer.body_mut().with_config().limit(IMAGE_LIMIT).read_to_vec().map_err(|_| Error::Offline),
+            429 | 503 => Err(Error::Slow(wait.unwrap_or(30))),
+            code => Err(Error::Status(code, String::new())),
+        }
     }
 
     /// Asks LRCLIB about a song. Sent without the access token or anything about the user.
@@ -185,7 +204,7 @@ impl Net {
             .map_err(|_| Error::Blocked)?;
         let started = Instant::now();
         let mut answer = self.noted("GET", &url, started, self.agent.run(request))?;
-        let wait = answer.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse().ok());
+        let wait = retry_after(answer.headers());
         match answer.status().as_u16() {
             200 => {
                 answer.body_mut().with_config().limit(IMAGE_LIMIT).read_to_vec().map(Some).map_err(|_| Error::Offline)
@@ -216,6 +235,15 @@ impl Net {
             self.requests.add("GET", url, Err(format!("blocked, unknown server {host}")), Duration::ZERO);
             return Err(Error::Blocked);
         }
+        // Some networks don't reach the servers for covers that people upload themselves. The one for
+        // all other covers has them too.
+        if let Some(Ok(bytes)) = usual_server(url).map(|url| self.download(&url)) {
+            return Ok(bytes);
+        }
+        self.download(url)
+    }
+
+    fn download(&self, url: &str) -> Result<Vec<u8>, Error> {
         let request = Request::builder().uri(self.route(url)).body(()).map_err(|_| Error::Blocked)?;
         let started = Instant::now();
         let mut answer = self.noted("GET", url, started, self.agent.run(request))?;
@@ -277,6 +305,12 @@ fn agent(https_only: bool) -> ureq::Agent {
     ureq::Agent::with_parts(config, DefaultConnector::default(), Ipv4First::default())
 }
 
+/// How long to wait, in seconds. A day at most: adding an endless time to a moment would panic.
+fn retry_after(headers: &ureq::http::HeaderMap) -> Option<u64> {
+    let seconds: u64 = headers.get("retry-after")?.to_str().ok()?.trim().parse().ok()?;
+    Some(seconds.min(24 * 3600))
+}
+
 /// Cover art comes from Spotify's own image servers and nowhere else.
 pub fn image_allowed(url: &str) -> bool {
     let Ok(uri) = url.parse::<Uri>() else { return false };
@@ -285,6 +319,12 @@ pub fn image_allowed(url: &str) -> bool {
     uri.scheme_str() == Some("https")
         && authority.as_str() == host
         && (host.ends_with(".scdn.co") || host.ends_with(".spotifycdn.com"))
+}
+
+fn usual_server(url: &str) -> Option<String> {
+    let (server, picture) = url.strip_prefix("https://")?.split_once("/image/")?;
+    let id = !picture.is_empty() && picture.bytes().all(|b| b.is_ascii_alphanumeric());
+    (id && server.ends_with(".spotifycdn.com")).then(|| format!("https://i.scdn.co/image/{picture}"))
 }
 
 pub fn encode(text: &str) -> String {
@@ -328,6 +368,11 @@ mod tests {
     fn only_spotify_image_hosts_pass() {
         assert!(image_allowed("https://i.scdn.co/image/ab67"));
         assert!(image_allowed("https://image-cdn-ak.spotifycdn.com/image/ab67"));
+        let usual = usual_server("https://image-cdn-ak.spotifycdn.com/image/ab67");
+        assert_eq!(usual.as_deref(), Some("https://i.scdn.co/image/ab67"));
+        for other in ["https://i.scdn.co/image/ab67", "https://a.spotifycdn.com/image/../x", "https://a.b/image/ab67"] {
+            assert_eq!(usual_server(other), None);
+        }
         for bad in [
             "http://i.scdn.co/image/ab67",
             "https://evil.com/i.scdn.co",

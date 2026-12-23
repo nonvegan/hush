@@ -23,6 +23,12 @@ pub struct Track {
     pub ms: u64,
     /// When it was added to the list it is in, ready to show. Empty if Spotify doesn't say.
     pub added: Text,
+    /// When it was played or saved, in seconds since 1970. 0 if that isn't known.
+    #[serde(default)]
+    pub at: u64,
+    /// The URI of what it was played from.
+    #[serde(default)]
+    pub from: Option<Text>,
     pub explicit: bool,
     /// Local files and removed songs stay visible but can't be played from here.
     pub playable: bool,
@@ -41,6 +47,8 @@ pub enum Kind {
     Album,
     Artist,
     Playlist,
+    /// The songs you saved. Spotify treats them as a place of their own.
+    Liked,
 }
 
 /// An album, artist or playlist: something to open.
@@ -71,6 +79,7 @@ impl Shelf {
 
     pub fn uri(&self) -> String {
         let kind = match self.kind {
+            Kind::Liked => return "spotify:collection".into(),
             Kind::Album => "album",
             Kind::Artist => "artist",
             Kind::Playlist => "playlist",
@@ -103,8 +112,29 @@ pub fn link(uri: &str) -> Option<String> {
         .then(|| format!("https://open.spotify.com/{kind}/{id}"))
 }
 
+/// The other way round, for what someone pastes: `playlist` and its id. Songs aren't places.
+pub fn linked(text: &str) -> Option<(Kind, Text)> {
+    let text = text.trim();
+    let mut parts: Vec<_> = match text.strip_prefix("https://open.spotify.com/") {
+        Some(path) => path.split(['?', '#']).next()?.trim_end_matches('/').split('/').collect(),
+        None => text.strip_prefix("spotify:")?.split(':').collect(),
+    };
+    // Some links name a language first.
+    if parts.first().is_some_and(|part| part.starts_with("intl-")) {
+        parts.remove(0);
+    }
+    let [kind, raw] = parts[..] else { return None };
+    let kind = match kind {
+        "playlist" => Kind::Playlist,
+        "album" => Kind::Album,
+        "artist" => Kind::Artist,
+        _ => return None,
+    };
+    Some((kind, id(Some(raw.to_owned()))?))
+}
+
 /// IDs end up inside request paths, so anything unusual is dropped here.
-fn id(raw: Option<String>) -> Option<Text> {
+pub(crate) fn id(raw: Option<String>) -> Option<Text> {
     raw.filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric())).map(Into::into)
 }
 
@@ -149,6 +179,8 @@ raw!(RawPlayback {
     device: Option<RawDevice>, repeat_state: String, shuffle_state: bool, context: Option<RawContext>,
     progress_ms: u64, is_playing: bool, item: Option<RawTrack>,
 });
+raw!(RawPlay { track: Option<RawTrack>, played_at: String, context: Option<RawContext> });
+raw!(RawPlays { items: Vec<Option<RawPlay>> });
 raw!(RawQueue { queue: Vec<Option<RawTrack>> });
 raw!(RawSearch {
     tracks: RawPage<RawTrack>, albums: RawPage<RawAlbum>, artists: RawPage<RawArtist>, playlists: RawPage<RawPlaylist>,
@@ -159,7 +191,13 @@ raw!(RawSearch {
 pub struct RawPage<T> {
     /// Entries can be null, for example a playlist Spotify won't show.
     pub items: Vec<Option<T>>,
+    #[serde(deserialize_with = "total")]
     pub total: usize,
+}
+
+/// The window keeps a place for every row, so an endless list would use up the memory.
+fn total<'de, D: Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    usize::deserialize(d).map(|total| total.min(100_000))
 }
 
 impl<T> Default for RawPage<T> {
@@ -179,6 +217,24 @@ fn covers(images: &[RawImage]) -> Option<Covers> {
             .map(|i| Text::from(i.url.as_str()))
     };
     Some(Covers { small: pick(60)?, large: pick(200)?, full: pick(600)? })
+}
+
+#[derive(Deserialize)]
+pub struct RawPreview {
+    title: String,
+    thumbnail_url: Option<String>,
+}
+
+impl RawPreview {
+    pub fn playlist(self, id: &str) -> Shelf {
+        let cover = self.thumbnail_url.map(|url| {
+            let url = Text::from(url);
+            Covers { small: url.clone(), large: url.clone(), full: url }
+        });
+        // The answer doesn't say who made it, but the ids of Spotify's own all begin like this.
+        let detail = if id.starts_with("37i9dQZF1") { "Spotify" } else { "" };
+        Shelf { id: id.into(), name: self.title.into(), detail: detail.into(), cover, ..Shelf::missing() }
+    }
 }
 
 /// `2026-11-17T18:03:46Z` becomes `Nov 17, 2026`.
@@ -226,6 +282,8 @@ impl From<RawTrack> for Track {
             cover,
             ms: raw.duration_ms,
             added: day(&raw.added_at),
+            at: crate::recent::seconds(&raw.added_at).unwrap_or(0),
+            from: None,
             explicit: raw.explicit,
         }
     }
@@ -310,6 +368,29 @@ mod tests {
 
     fn track(json: &str) -> Track {
         serde_json::from_str::<RawTrack>(json).unwrap().into()
+    }
+
+    #[test]
+    fn only_links_to_places_on_spotify_are_understood() {
+        let found = |text: &str| linked(text).map(|(kind, id)| (kind, id.to_string()));
+        let abc = |kind| Some((kind, "abc".to_owned()));
+        assert_eq!(found(" https://open.spotify.com/playlist/abc?si=1 "), abc(Kind::Playlist));
+        assert_eq!(found("https://open.spotify.com/intl-pt/album/abc/"), abc(Kind::Album));
+        assert_eq!(found("spotify:artist:abc"), abc(Kind::Artist));
+        for bad in [
+            "",
+            "abc",
+            "https://open.spotify.com/",
+            "https://open.spotify.com/track/abc",
+            "https://open.spotify.com/playlist/../me",
+            "https://open.spotify.com/playlist/a%2Fb",
+            "https://open.spotify.com.evil.com/playlist/abc",
+            "https://evil.com/https://open.spotify.com/playlist/abc",
+            "http://open.spotify.com/playlist/abc",
+            "spotify:playlist:a/b",
+        ] {
+            assert_eq!(found(bad), None, "{bad}");
+        }
     }
 
     #[test]

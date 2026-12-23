@@ -1,5 +1,7 @@
-//! Settings on disk. Holds no secrets and nothing about what was played.
+//! Settings on disk. Holds no secrets and nothing about what was played, except the places the
+//! user pinned.
 
+use crate::model::Shelf;
 use crate::secret::write_private;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -22,16 +24,14 @@ pub struct Config {
     pub theme: Theme,
     /// Play on this computer through Spotify's own headless player.
     pub local_playback: bool,
-    pub soloist_path: Option<PathBuf>,
-    /// The library shows covers only.
-    pub narrow_library: bool,
-    pub hide_now_playing: bool,
     /// Closing the window ends Hush, instead of leaving its icon next to the clock.
     pub quit_on_close: bool,
     /// Whether LRCLIB may be asked for lyrics. It isn't Spotify, so the user decides.
     pub lyrics: bool,
     /// Keeps no lists and covers for the next start.
     pub no_cache: bool,
+    /// What the user keeps at the top of the home page, in this order.
+    pub pinned: Vec<Shelf>,
 }
 
 #[derive(Clone, Debug)]
@@ -74,7 +74,11 @@ impl Paths {
     }
 
     pub fn load(&self) -> Config {
-        fs::read(self.file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        let read = fs::read(self.file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let mut config: Config = read.unwrap_or_default();
+        // Their ids end up inside request paths.
+        config.pinned.retain(|shelf| crate::model::id(Some(shelf.id.to_string())).is_some());
+        config
     }
 
     pub fn save(&self, config: &Config) -> std::io::Result<()> {

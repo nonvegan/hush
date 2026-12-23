@@ -1,0 +1,135 @@
+# Makes the installers for Windows and Mac.
+#
+# A tag like v0.1.0 makes a release with them. Started by hand (Actions, Release, Run workflow),
+# it only builds and tests them, and they are kept with that run for a week.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # First, because minutes on a Mac cost ten times as much.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked --features mock
+
+  windows:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 nsis
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu && rustup default stable
+      - run: packaging/windows.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/Hush-*-Setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  try-windows:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+      - name: Install, update and remove it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Check($what, $fine) { if ($fine) { "ok: $what" } else { throw "failed: $what" } }
+          function Run($program, $words) { (Start-Process $program $words -Wait -PassThru).ExitCode }
+          $setup = (Get-ChildItem Hush-*-Setup.exe).FullName
+          $folder = "$env:LOCALAPPDATA\Programs\Hush"
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hush'
+          $start = "$([Environment]::GetFolderPath('Programs'))\Hush.lnk"
+
+          Check 'it installs' ((Run $setup '/S') -eq 0)
+          Check 'the program is there' (Test-Path "$folder\Hush.exe")
+          Check 'nothing is left over' (-not (Test-Path "$folder\Hush.new.exe"))
+          Check 'the program starts' ((Run "$folder\Hush.exe" '--quit') -eq 0)
+          Check 'the shortcut is there' (Test-Path $start)
+          Check 'it starts with Windows' ((Get-ItemProperty $run).Hush -eq "`"$folder\Hush.exe`" --background")
+          Check 'Windows lists it' ((Get-ItemProperty $entry).DisplayName -eq 'Hush')
+
+          Remove-ItemProperty $run Hush
+          Check 'it updates' ((Run $setup '/S') -eq 0)
+          Check 'an update keeps the choice' (-not (Get-ItemProperty $run).Hush)
+
+          # With this it doesn't move itself away first, so it can be waited for.
+          Check 'it goes away' ((Run "$folder\Uninstall.exe" "/S _?=$folder") -eq 0)
+          Check 'the program is gone' (-not (Test-Path "$folder\Hush.exe"))
+          Check 'the shortcut is gone' (-not (Test-Path $start))
+          Check 'Windows forgot it' (-not (Test-Path $entry))
+
+  mac:
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin && rustup default stable
+      - run: packaging/mac.sh
+      - name: Start it from the disk image and quit it
+        run: |
+          hdiutil attach dist/Hush-*.dmg -mountpoint /tmp/image -nobrowse
+          cp -R /tmp/image/Hush.app /tmp/Hush.app
+          hdiutil detach /tmp/image
+          codesign --verify --strict /tmp/Hush.app
+          lipo /tmp/Hush.app/Contents/MacOS/Hush -verify_arch arm64 x86_64
+          /tmp/Hush.app/Contents/MacOS/Hush &
+          sleep 10
+          kill -0 $!
+          /tmp/Hush.app/Contents/MacOS/Hush --quit
+          wait $!
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: dist/Hush-*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [try-windows, mac]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - run: sha256sum Hush-* > SHA256SUMS && cat SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" Hush-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --title "Hush ${GITHUB_REF_NAME#v}" --generate-notes

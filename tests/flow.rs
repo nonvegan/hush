@@ -182,6 +182,11 @@ fn cover_art_is_fetched_without_the_token_and_only_from_spotify() {
     assert_eq!((picture.size, picture.rgb.len()), ([300, 300], 300 * 300 * 3));
     assert!(world.requests("i.scdn.co").iter().all(|r| r.bearer.is_none()));
 
+    // A cover that somebody uploaded. The stand-in has it only where all others are.
+    world.engine.picture("https://image-cdn-fa.spotifycdn.com/image/5x300".into());
+    let picture = world.wait(|m| if let Msg::Picture(p) = m { Some(p) } else { None });
+    assert_eq!(&*picture.url, "https://image-cdn-fa.spotifycdn.com/image/5x300");
+
     world.engine.picture("https://tracker.example/pixel.jpg".into());
     world.wait(|m| matches!(m, Msg::PictureFailed(_, false)).then_some(()));
     assert!(world.requests("tracker").is_empty());
@@ -383,6 +388,80 @@ fn the_next_start_shows_lists_and_covers_before_spotify_answers() {
     let world = start(false);
     assert!(!both(&world, &Source::Playlists).0.old);
     assert!(!paths.cache.join("library").exists(), "turned off");
+    drop(world);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn where_music_was_played_from_is_remembered_beyond_the_last_songs() {
+    let root = std::env::temp_dir().join(format!("hush-places-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let paths = Paths::under(&root);
+    let vault = Vault::with_cache(paths.config.clone());
+    vault.save(&Secret::new("refresh-1".into())).unwrap();
+    let mock = Mock::start(vec![], Duration::ZERO);
+    let start = || {
+        let engine = Engine::new(Net::mock(mock.port), vault.clone(), paths.clone(), || {});
+        engine.resume(ID, true);
+        let world = World { mock: mock.clone(), engine, vault: vault.clone(), root: root.join("unused") };
+        world.wait(|m| matches!(m, Msg::SignedIn(_)).then_some(()));
+        world
+    };
+    let names = |world: &World| -> Vec<String> {
+        let shelf = |item| if let Item::Shelf(s) = item { s.name.to_string() } else { panic!("a song") };
+        both(world, &Source::Recent).1.items.into_iter().map(shelf).collect()
+    };
+    let songs = |world: &World| both(world, &Source::Played).1.items;
+    let world = start();
+    let before = names(&world);
+    assert!(before.len() > 8 && before[0] == "Late train home");
+    // The API doesn't name this one, so it is asked for as anyone could.
+    assert!(before.iter().any(|name| name == "Rainy Day Mix"), "{before:?}");
+    let previews = world.requests("open.spotify.com/oembed");
+    assert_eq!((previews.len(), &previews[0].bearer), (1, &None));
+    // Read in full, although only the list of places was asked for.
+    assert_eq!(world.requests("recently-played").len(), 1);
+    let played = songs(&world);
+    assert_eq!(played.len(), 50);
+    drop(world);
+
+    // Since then one song was played, and Spotify tells nothing older.
+    mock.script(|r| {
+        let body = r#"{"items":[{"played_at":"2099-01-01T10:00:00.000Z","context":{"uri":"spotify:playlist:playlist16"},
+            "track":{"uri":"spotify:track:t1","name":"Song","album":{"id":"a1","name":"Album"}}}]}"#;
+        r.path.contains("recently-played").then(|| (200, vec![], body.into()))
+    });
+    let world = start();
+    let after = names(&world);
+    assert_eq!(after[0], "Summer in Porto");
+    assert_eq!(after.len(), before.len(), "nothing twice, nothing lost: {after:?}");
+    assert_eq!(after[1], "Late train home");
+    let after = songs(&world);
+    assert_eq!(after.len(), 51);
+    assert!(matches!(&after[0], Item::Track(song) if &*song.name == "Song"));
+    let uris = |items: &[Item]| -> Vec<String> {
+        items.iter().map(|i| if let Item::Track(t) = i { t.uri.to_string() } else { panic!("a place") }).collect()
+    };
+    assert_eq!(uris(&after[1..]), uris(&played));
+    // Its name was known.
+    assert_eq!(world.requests("playlists/playlist16").len(), 1);
+
+    drop(world);
+
+    // While nobody looks it is asked for every hour, and added to what was kept.
+    let world = start();
+    world.engine.load(Job::Remember);
+    let total = world.wait(|m| match m {
+        Msg::Chunk(chunk) if chunk.source == Source::Played => Some((chunk.old, chunk.total)),
+        _ => None,
+    });
+    assert_eq!(total, (false, 51));
+
+    // On disk nothing of it can be read.
+    for file in std::fs::read_dir(paths.cache.join("library")).unwrap().flatten() {
+        let bytes = std::fs::read(file.path()).unwrap();
+        assert!(!bytes.windows(10).any(|w| w == b"Late train"));
+    }
     drop(world);
     std::fs::remove_dir_all(root).unwrap();
 }

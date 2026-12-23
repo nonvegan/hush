@@ -27,6 +27,8 @@ struct Stage {
     size: egui::Vec2,
     scale: f32,
     start: Instant,
+    /// Stops the time while something moves.
+    clock: Option<f64>,
     textures: HashMap<TextureId, Texture>,
     last: Vec<egui::ClippedPrimitive>,
     times: Vec<Duration>,
@@ -51,6 +53,7 @@ impl Stage {
             size,
             scale: 2.0,
             start: Instant::now(),
+            clock: None,
             textures: HashMap::new(),
             last: vec![],
             times: vec![],
@@ -62,7 +65,7 @@ impl Stage {
     fn frame(&mut self, events: Vec<Event>) {
         let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
-            time: Some(self.start.elapsed().as_secs_f64()),
+            time: Some(self.clock.unwrap_or_else(|| self.start.elapsed().as_secs_f64())),
             focused: true,
             events,
             max_texture_side: Some(8192),
@@ -112,6 +115,16 @@ impl Stage {
         }
     }
 
+    fn wheel(&mut self, by: f32) {
+        self.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+    }
+
     fn point(&mut self, x: f32, y: f32) {
         self.frame(vec![Event::PointerMoved(pos2(x, y))]);
         self.frame(vec![]);
@@ -126,6 +139,25 @@ impl Stage {
 
     fn save(&mut self, path: PathBuf) {
         self.settle();
+        self.paint(path);
+    }
+
+    /// The first frame of what a key does, and one a little later.
+    fn moving(&mut self, key: Key, modifiers: Modifiers, out: &Path, name: &str) {
+        self.settle();
+        let now = self.start.elapsed().as_secs_f64();
+        self.clock = Some(now);
+        self.press(key, modifiers);
+        // Acts are carried out after a frame.
+        self.frame(vec![]);
+        self.paint(out.join(format!("moving-{name}-1.png")));
+        self.clock = Some(now + 0.035);
+        self.frame(vec![]);
+        self.paint(out.join(format!("moving-{name}-2.png")));
+        self.clock = None;
+    }
+
+    fn paint(&mut self, path: PathBuf) {
         let (w, h) = ((self.size.x * self.scale) as usize, (self.size.y * self.scale) as usize);
         let mut canvas = vec![[0f32; 3]; w * h];
         for clipped in &self.last {
@@ -207,35 +239,101 @@ fn main() {
     let mock = Mock::start(covers(), Duration::from_millis(1));
     let full = vec2(1280.0, 800.0);
 
-    // The library: Liked Songs at 121, Albums at 175, playlists from 229, 54 apart.
+    // The home page begins with two rows of tiles, Liked Songs last in the first. The player begins at 800.
     std::thread::scope(|scope| {
         scope.spawn(|| {
             let mut s = Stage::new(&root.join("welcome"), &mock, Theme::Dark, false, full);
             s.save(out.join("welcome-dark.png"));
             let mut s = Stage::new(&root.join("small"), &mock, Theme::Dark, true, vec2(640.0, 460.0));
             s.save(out.join("small-home-dark.png"));
-            s.click(34.0, 337.0, PointerButton::Primary);
+            s.click(200.0, 96.0, PointerButton::Primary);
             s.save(out.join("small-playlist-dark.png"));
+            s.press(Key::N, Modifiers::NONE);
+            s.save(out.join("small-next-dark.png"));
             s.press(Key::K, Modifiers::NONE);
             s.press(Key::Tab, Modifiers::NONE);
             s.save(out.join("lyrics-offer-dark.png"));
             s.app.allow_lyrics();
             s.save(out.join("small-lyrics-dark.png"));
+            for (theme, name) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
+                let mut s = Stage::new(&root.join("mini"), &mock, theme, true, vec2(1280.0, 800.0));
+                s.app.allow_lyrics();
+                s.press(Key::P, Modifiers::NONE);
+                s.size = vec2(380.0, 104.0);
+                s.save(out.join(format!("mini-{name}.png")));
+                s.press(Key::K, Modifiers::NONE);
+                s.size = vec2(380.0, 380.0);
+                s.save(out.join(format!("mini-lyrics-{name}.png")));
+                s.press(Key::K, Modifiers::NONE);
+                s.size = vec2(300.0, 404.0);
+                s.save(out.join(format!("mini-cover-{name}.png")));
+            }
+            let mut s = Stage::new(&root.join("middle"), &mock, Theme::Dark, true, vec2(1080.0, 720.0));
+            s.save(out.join("middle-home-dark.png"));
+            s.press(Key::N, Modifiers::NONE);
+            s.save(out.join("middle-next-dark.png"));
+            // Wide enough for the column, but not high enough.
+            let mut s = Stage::new(&root.join("low"), &mock, Theme::Dark, true, vec2(1400.0, 590.0));
+            s.save(out.join("low-home-dark.png"));
+            s.app.allow_lyrics();
+            s.press(Key::K, Modifiers::NONE);
+            s.save(out.join("low-lyrics-dark.png"));
+            let mut s = Stage::new(&root.join("wide"), &mock, Theme::Dark, true, vec2(1920.0, 1080.0));
+            s.scale = 1.0;
+            s.save(out.join("wide-home-dark.png"));
+            s.click(780.0, 194.0, PointerButton::Primary);
+            s.save(out.join("wide-playlist-dark.png"));
+        });
+        scope.spawn(|| {
+            let few = Mock::start(covers(), Duration::from_millis(1));
+            few.script(|r| r.path.contains("recently-played").then(|| (200, vec![], hush::mock::one_sided())));
+            let mut s = Stage::new(&root.join("few"), &few, Theme::Dark, true, vec2(1920.0, 1080.0));
+            s.scale = 1.0;
+            s.save(out.join("few-home-dark.png"));
+            s.app.show_played();
+            s.settle();
+            s.click(600.0, 230.0, PointerButton::Primary);
+            s.save(out.join("few-recent-dark.png"));
+            let mut s = Stage::new(&root.join("few-small"), &few, Theme::Light, true, vec2(640.0, 460.0));
+            s.app.show_played();
+            s.settle();
+            s.point(300.0, 230.0);
+            s.save(out.join("few-small-light.png"));
         });
         scope.spawn(|| {
             let mut s = Stage::new(&root.join("dark"), &mock, Theme::Dark, true, full);
-            s.point(700.0, 110.0);
+            s.point(500.0, 116.0);
             s.save(out.join("home-dark.png"));
-            s.click(100.0, 337.0, PointerButton::Primary);
+            s.click(500.0, 182.0, PointerButton::Secondary);
+            s.save(out.join("pin-dark.png"));
+            s.press(Key::Escape, Modifiers::NONE);
+            s.wheel(-422.0);
+            s.save(out.join("home-more-dark.png"));
+            s.click(735.0, 340.0, PointerButton::Primary);
+            s.save(out.join("top-songs-dark.png"));
+            s.press(Key::Home, Modifiers::ALT);
+            s.settle();
+            s.wheel(3000.0);
+            s.settle();
+            s.click(735.0, 260.0, PointerButton::Primary);
+            s.save(out.join("recent-dark.png"));
+            s.click(500.0, 230.0, PointerButton::Primary);
+            s.save(out.join("recent-open-dark.png"));
+            for _ in 0..12 {
+                s.press(Key::ArrowDown, Modifiers::NONE);
+            }
+            s.save(out.join("recent-keys-dark.png"));
+            s.press(Key::Home, Modifiers::NONE);
+            s.settle();
+            s.click(735.0, 108.0, PointerButton::Primary);
+            s.point(300.0, 300.0);
+            s.save(out.join("played-dark.png"));
+            s.press(Key::Home, Modifiers::ALT);
+            s.settle();
+            s.click(500.0, 182.0, PointerButton::Primary);
             s.point(600.0, 520.0);
             s.save(out.join("playlist-dark.png"));
-            s.frame(vec![Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, -900.0),
-                phase: egui::TouchPhase::Move,
-                modifiers: Modifiers::NONE,
-                source: egui::MouseWheelSource::Wheel,
-            }]);
+            s.wheel(-900.0);
             s.save(out.join("scrolled-dark.png"));
             // Upwards, so that the row has to come out from under the titles.
             for _ in 0..16 {
@@ -252,6 +350,22 @@ fn main() {
             s.frame(vec![Event::Text("harbour".into())]);
             std::thread::sleep(Duration::from_millis(200));
             s.save(out.join("search-dark.png"));
+            s.press(Key::K, Modifiers::COMMAND);
+            s.frame(vec![Event::Text("https://open.spotify.com/playlist/secret".into())]);
+            std::thread::sleep(Duration::from_millis(400));
+            s.settle();
+            s.click(150.0, 200.0, PointerButton::Secondary);
+            s.save(out.join("link-dark.png"));
+            s.press(Key::Escape, Modifiers::NONE);
+            s.press(Key::Escape, Modifiers::NONE);
+            s.press(Key::N, Modifiers::NONE);
+            s.point(1000.0, 190.0);
+            s.save(out.join("next-dark.png"));
+            s.press(Key::K, Modifiers::NONE);
+            s.save(out.join("offer-dark.png"));
+            s.press(Key::K, Modifiers::NONE);
+            s.click(860.0, 764.0, PointerButton::Primary);
+            s.save(out.join("devices-dark.png"));
             s.press(Key::Escape, Modifiers::NONE);
             s.app.allow_lyrics();
             s.press(Key::K, Modifiers::NONE);
@@ -260,50 +374,105 @@ fn main() {
         scope.spawn(|| {
             let mut s = Stage::new(&root.join("light"), &mock, Theme::Light, true, full);
             s.save(out.join("home-light.png"));
-            s.click(100.0, 175.0, PointerButton::Primary);
-            s.point(370.0, 200.0);
+            s.point(300.0, 230.0);
+            s.wheel(-5000.0);
+            s.save(out.join("home-end-light.png"));
+            s.click(735.0, 372.0, PointerButton::Primary);
+            s.point(300.0, 230.0);
             s.save(out.join("albums-light.png"));
-            s.click(370.0, 200.0, PointerButton::Primary);
+            s.click(270.0, 200.0, PointerButton::Primary);
             s.save(out.join("album-light.png"));
-            s.press(Key::B, Modifiers::COMMAND);
-            s.click(34.0, 121.0, PointerButton::Primary);
+            s.press(Key::Home, Modifiers::ALT);
+            s.settle();
+            s.point(300.0, 230.0);
+            s.wheel(3000.0);
+            s.settle();
+            s.wheel(-488.0);
+            s.settle();
+            s.click(735.0, 222.0, PointerButton::Primary);
+            s.save(out.join("playlists-light.png"));
+            s.press(Key::Home, Modifiers::ALT);
+            s.settle();
+            s.point(300.0, 230.0);
+            s.wheel(3000.0);
+            s.settle();
+            s.click(690.0, 116.0, PointerButton::Primary);
             s.save(out.join("liked-light.png"));
             s.press(Key::Comma, Modifiers::COMMAND);
             s.save(out.join("settings-light.png"));
             for (x, name) in [(170.0, "computer"), (290.0, "privacy"), (370.0, "help")] {
-                s.click(68.0 + x, 54.0 + 87.0, PointerButton::Primary);
+                s.click(x, 72.0 + 87.0, PointerButton::Primary);
                 s.save(out.join(format!("settings-{name}-light.png")));
             }
             s.app.allow_lyrics();
             s.press(Key::K, Modifiers::NONE);
-            s.frame(vec![Event::PointerMoved(pos2(600.0, 400.0))]);
+            s.frame(vec![Event::PointerMoved(pos2(1000.0, 300.0))]);
             for _ in 0..12 {
-                s.frame(vec![Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: vec2(0.0, -20.0),
-                    phase: egui::TouchPhase::Move,
-                    modifiers: Modifiers::NONE,
-                    source: egui::MouseWheelSource::Wheel,
-                }]);
+                s.wheel(-20.0);
             }
             s.save(out.join("lyrics-light.png"));
+            let mut s = Stage::new(&root.join("large"), &mock, Theme::Light, true, vec2(2200.0, 1240.0));
+            s.scale = 1.0;
+            s.save(out.join("large-home-light.png"));
+            s.click(990.0, 190.0, PointerButton::Primary);
+            s.save(out.join("large-playlist-light.png"));
+            s.press(Key::K, Modifiers::COMMAND);
+            s.frame(vec![Event::Text("harbour".into())]);
+            std::thread::sleep(Duration::from_millis(200));
+            s.save(out.join("large-search-light.png"));
+            s.press(Key::Escape, Modifiers::NONE);
+            s.press(Key::Comma, Modifiers::COMMAND);
+            s.save(out.join("large-settings-light.png"));
+            s.press(Key::N, Modifiers::NONE);
+            s.save(out.join("large-next-light.png"));
+            let mut s = Stage::new(&root.join("full"), &mock, Theme::Dark, true, vec2(2560.0, 1400.0));
+            s.scale = 1.0;
+            s.save(out.join("full-home-dark.png"));
         });
     });
 
+    // On the way from one page to another.
+    let mut s = Stage::new(&root.join("moving"), &mock, Theme::Dark, true, full);
+    s.click(500.0, 182.0, PointerButton::Primary);
+    s.moving(Key::ArrowLeft, Modifiers::ALT, &out, "back-dark");
+    s.moving(Key::ArrowRight, Modifiers::ALT, &out, "forward-dark");
+    s.moving(Key::N, Modifiers::NONE, &out, "large-dark");
+    s.moving(Key::K, Modifiers::NONE, &out, "words-dark");
+    s.moving(Key::K, Modifiers::NONE, &out, "small-dark");
+    let mut s = Stage::new(&root.join("moving-light"), &mock, Theme::Light, true, vec2(640.0, 460.0));
+    s.click(200.0, 96.0, PointerButton::Primary);
+    s.moving(Key::ArrowLeft, Modifiers::ALT, &out, "back-light");
+    s.moving(Key::N, Modifiers::NONE, &out, "next-light");
+
+    // Nothing is playing.
+    let quiet = Mock::start(covers(), Duration::from_millis(1));
+    quiet.script(|r| r.path.contains("me/player").then(|| (204, vec![], vec![])));
+    let mut s = Stage::new(&root.join("quiet"), &quiet, Theme::Dark, true, full);
+    s.save(out.join("quiet-dark.png"));
+    s.press(Key::N, Modifiers::NONE);
+    s.save(out.join("quiet-next-dark.png"));
+    let mut s = Stage::new(&root.join("quiet-small"), &quiet, Theme::Dark, true, vec2(640.0, 460.0));
+    s.save(out.join("small-quiet-dark.png"));
+
+    // Signed in before Hush could show what was played.
+    let old = Mock::start(covers(), Duration::from_millis(1));
+    old.script(|r| {
+        let no = br#"{"error":{"status":403,"message":"Insufficient client scope"}}"#;
+        (r.path.contains("recently-played") || r.path.contains("me/top")).then(|| (403, vec![], no.to_vec()))
+    });
+    let mut s = Stage::new(&root.join("old"), &old, Theme::Dark, true, full);
+    s.save(out.join("allow-dark.png"));
+    s.click(66.0, 347.0, PointerButton::Primary);
+    s.save(out.join("allowing-dark.png"));
+
     // Alone, so that nothing else is on the processor while it is measured.
     let mut s = Stage::new(&root.join("scroll"), &mock, Theme::Dark, true, full);
-    s.click(100.0, 121.0, PointerButton::Primary);
+    s.click(200.0, 116.0, PointerButton::Primary);
     s.settle();
-    s.point(700.0, 500.0);
+    s.point(500.0, 500.0);
     s.times.clear();
     for _ in 0..600 {
-        s.frame(vec![Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, -60.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: Modifiers::NONE,
-            source: egui::MouseWheelSource::Wheel,
-        }]);
+        s.wheel(-60.0);
         std::thread::sleep(Duration::from_millis(4));
     }
     s.times.sort();

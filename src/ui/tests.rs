@@ -1,17 +1,18 @@
 //! What the window does when Spotify is slow, refuses, or answers with less than expected.
 
-use super::{Act, App, Cover, Page, Part, SETTLE, Stage, TOP_SONGS};
+use super::{Act, App, Cover, Do, PLAYED, Page, Part, SETTLE, Stage, Step, TOP_SONGS};
 use crate::api::{Chunk, Source, Tab};
 use crate::config::{Config, Paths};
 use crate::engine::{Engine, Msg};
 use crate::mock::{Mock, Request};
-use crate::model::{Item, Track};
-use crate::net::Net;
+use crate::model::{Item, Kind, Track};
+use crate::net::{Error, Net};
 use crate::secret::{Secret, Vault};
 use crate::soloist::Status;
 use crate::theme;
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, Pos2, RawInput, Rect, pos2, vec2};
 use serde_json::{Value, json};
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,15 @@ struct Window {
     mock: Mock,
     root: PathBuf,
     started: Instant,
+    size: egui::Vec2,
+    /// The time that the next frame gets, while a test sets it.
+    clock: Option<f64>,
+    /// What the pointer looks like after the last frame.
+    cursor: egui::CursorIcon,
+    /// What the last frame asked of the window.
+    orders: Vec<egui::ViewportCommand>,
+    /// What the system says about the window.
+    info: egui::ViewportInfo,
 }
 
 impl Window {
@@ -39,19 +49,48 @@ impl Window {
         let mut app = App::new(Engine::new(Net::mock(mock.port), vault, paths.clone(), || {}), paths);
         app.setup(&ctx);
         app.open(Page::List(Source::Liked, None));
-        Self { app, ctx, mock, root, started: Instant::now() }
+        Self {
+            app,
+            ctx,
+            mock,
+            root,
+            started: Instant::now(),
+            size: vec2(1080.0, 720.0),
+            clock: None,
+            cursor: Default::default(),
+            orders: vec![],
+            info: Default::default(),
+        }
     }
 
-    fn frame(&mut self, events: Vec<Event>) {
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080.0, 720.0))),
-            time: Some(self.started.elapsed().as_secs_f64()),
+    /// Tells how long the window then rests if nothing happens.
+    fn frame(&mut self, events: Vec<Event>) -> Duration {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.clock.unwrap_or_else(|| self.started.elapsed().as_secs_f64())),
             events,
             ..Default::default()
         };
+        input.viewports.insert(egui::ViewportId::ROOT, self.info.clone());
         self.app.receive(&self.ctx);
         let app = &mut self.app;
-        self.ctx.run_ui(input, |ui| app.ui(ui)).textures_delta.clear();
+        let mut output = self.ctx.run_ui(input, |ui| app.ui(ui));
+        self.orders.append(&mut output.viewport_output.get_mut(&egui::ViewportId::ROOT).unwrap().commands);
+        output.textures_delta.clear();
+        self.cursor = output.platform_output.cursor_icon;
+        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    /// Stops the clock, some seconds later than it was.
+    fn after(&mut self, seconds: f64) {
+        self.clock = Some(self.clock.unwrap_or_else(|| self.started.elapsed().as_secs_f64()) + seconds);
+    }
+
+    /// Where something is on screen.
+    fn place(&mut self, id: impl std::hash::Hash + std::fmt::Debug) -> Rect {
+        // egui may still answer with the frame before the last one.
+        self.frame(vec![]);
+        self.ctx.read_response(egui::Id::unique(id)).expect("not on screen").rect
     }
 
     /// Draws at about 200 frames a second.
@@ -73,7 +112,9 @@ impl Window {
     }
 
     fn scroll(&mut self, by: f32) {
-        self.frame(vec![Event::PointerMoved(pos2(700.0, 400.0))]);
+        // The lyrics are above the controls, everything else is on the left.
+        let at = if self.app.view().page == Page::Lyrics { pos2(900.0, 250.0) } else { pos2(400.0, 400.0) };
+        self.frame(vec![Event::PointerMoved(at)]);
         self.frame(vec![Event::MouseWheel {
             unit: MouseWheelUnit::Point,
             delta: vec2(0.0, -by),
@@ -90,10 +131,13 @@ impl Window {
     }
 
     fn click(&mut self, x: f32, y: f32) {
+        self.click_with(egui::PointerButton::Primary, x, y);
+    }
+
+    fn click_with(&mut self, button: egui::PointerButton, x: f32, y: f32) {
         let pos = pos2(x, y);
         self.frame(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {
-            let button = egui::PointerButton::Primary;
             self.frame(vec![Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
         }
     }
@@ -134,6 +178,7 @@ fn playlists_come_back_by_themselves_after_an_error() {
         left -= usize::from(fail);
         fail.then(|| (503, vec![], b"{}".to_vec()))
     });
+    window.app.open(Page::Home);
     window.until("the playlists load", |a| loaded(a, &Source::Playlists, 0..5));
 }
 
@@ -148,6 +193,141 @@ fn a_page_that_fails_is_not_asked_for_over_and_over() {
     window.run(Duration::from_millis(900));
     let tries = window.asked("me/tracks") - 1;
     assert!((1..=3).contains(&tries), "{tries} requests in under a second");
+}
+
+#[test]
+fn what_can_be_clicked_has_the_hand() {
+    use egui::CursorIcon::{Default, PointingHand, Text};
+    let mut window = Window::open("hand", |_| None);
+    let over = |window: &mut Window, at: Pos2| {
+        window.frame(vec![Event::PointerMoved(at)]);
+        window.frame(vec![]);
+        window.cursor
+    };
+    window.until("the first songs", |a| loaded(a, &Source::Liked, 0..50));
+    assert_eq!(over(&mut window, pos2(400.0, 400.0)), PointingHand, "a song");
+    window.app.open(Page::Home);
+    window.until("the tiles", |a| loaded(a, &Source::Playlists, 0..5) && a.lists.contains_key(&Source::Recent));
+    window.run(Duration::from_millis(300));
+    let home = window.place("home");
+    let settings = window.place("settings");
+    let tile = window.place(("tile", 0));
+    assert_eq!(over(&mut window, home.center()), PointingHand, "the mark");
+    assert_eq!(over(&mut window, settings.center()), PointingHand, "an icon");
+    assert_eq!(over(&mut window, tile.center()), PointingHand, "a tile");
+    assert_eq!(over(&mut window, pos2(tile.left() - 12.0, tile.center().y)), Default, "nothing");
+    assert_eq!(over(&mut window, pos2(300.0, home.center().y)), Text, "the search field");
+    window.click_with(egui::PointerButton::Secondary, tile.center().x, tile.center().y);
+    window.run(Duration::from_millis(100));
+    assert_eq!(over(&mut window, tile.center() + vec2(30.0, 18.0)), PointingHand, "a menu");
+}
+
+/// Does to the pretend window what was asked for, as the system would.
+fn obey(window: &mut Window) {
+    use egui::ViewportCommand::{InnerSize, Maximized, OuterPosition};
+    window.frame(vec![]);
+    let mut at = window.info.outer_rect.unwrap().min;
+    for order in std::mem::take(&mut window.orders) {
+        match order {
+            InnerSize(size) => window.size = size,
+            OuterPosition(to) => at = to,
+            Maximized(on) => window.info.maximized = Some(on),
+            _ => {}
+        }
+    }
+    let rect = Rect::from_min_size(at, window.size);
+    (window.info.outer_rect, window.info.inner_rect) = (Some(rect), Some(rect));
+    window.frame(vec![]);
+}
+
+#[test]
+fn the_small_window_comes_and_goes_and_shows_lyrics() {
+    use egui::viewport::WindowLevel::{AlwaysOnTop, Normal};
+    let mut window = Window::open("mini", |_| None);
+    let large = Rect::from_min_size(pos2(100.0, 60.0), vec2(1080.0, 720.0));
+    (window.info.outer_rect, window.info.inner_rect) = (Some(large), Some(large));
+    window.info.monitor_size = Some(vec2(1920.0, 1080.0));
+    window.until("something plays", |a| a.now.track.is_some());
+    window.app.allow_lyrics();
+
+    window.press(Key::P, Modifiers::NONE);
+    assert!(window.orders.contains(&egui::ViewportCommand::WindowLevel(AlwaysOnTop)));
+    assert!(window.orders.contains(&egui::ViewportCommand::Decorations(false)));
+    obey(&mut window);
+    assert_eq!(window.size, vec2(380.0, 104.0));
+    let corner = window.info.outer_rect.unwrap().max;
+    assert_eq!(corner, large.max - vec2(20.0, 20.0));
+
+    // The arrows and Enter don't reach the list that nobody sees.
+    let chosen = window.selected();
+    window.press(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(window.selected(), chosen);
+
+    window.press(Key::K, Modifiers::NONE);
+    obey(&mut window);
+    assert_eq!((window.size, window.info.outer_rect.unwrap().max), (vec2(380.0, 380.0), corner));
+    window.until("the lyrics", |a| a.words.as_ref().is_some_and(|w| w.found.is_some()));
+    window.run(Duration::from_millis(100));
+    let line = |i: usize| window.ctx.read_response(egui::Id::unique(("lyric", i))).is_some();
+    assert!((0..100).any(line), "no line on screen");
+    window.press(Key::K, Modifiers::NONE);
+    obey(&mut window);
+    assert_eq!((window.size.y, window.info.outer_rect.unwrap().max), (104.0, corner));
+
+    // Moved to the top of the screen, it grows down.
+    let moved = Rect::from_min_size(pos2(700.0, 10.0), window.size);
+    (window.info.outer_rect, window.info.inner_rect) = (Some(moved), Some(moved));
+    window.frame(vec![]);
+    window.press(Key::K, Modifiers::NONE);
+    obey(&mut window);
+    assert_eq!(window.info.outer_rect.unwrap(), Rect::from_min_size(moved.min, vec2(380.0, 380.0)));
+
+    // Its background moves it, its edge resizes it.
+    window.orders.clear();
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let ground = pos2(300.0, 290.0);
+    window.frame(vec![Event::PointerMoved(ground)]);
+    window.frame(vec![button(ground, true)]);
+    window.frame(vec![Event::PointerMoved(ground + vec2(20.0, 0.0))]);
+    window.frame(vec![button(ground, false)]);
+    assert!(window.orders.contains(&egui::ViewportCommand::StartDrag), "{:?}", window.orders);
+    window.orders.clear();
+    let side = pos2(379.0, 200.0);
+    window.frame(vec![Event::PointerMoved(side)]);
+    window.frame(vec![button(side, true)]);
+    window.frame(vec![Event::PointerMoved(side + vec2(20.0, 0.0))]);
+    window.frame(vec![button(side, false)]);
+    assert!(window.orders.contains(&egui::ViewportCommand::BeginResize(egui::viewport::ResizeDirection::East)));
+    assert!(!window.orders.contains(&egui::ViewportCommand::StartDrag));
+
+    window.orders.clear();
+    window.press(Key::Escape, Modifiers::NONE);
+    assert!(window.orders.contains(&egui::ViewportCommand::WindowLevel(Normal)));
+    obey(&mut window);
+    assert_eq!(window.info.outer_rect.unwrap(), large);
+}
+
+#[test]
+fn a_full_screen_window_comes_back_full() {
+    let mut window = Window::open("mini-full", |_| None);
+    let full = Rect::from_min_size(pos2(-8.0, -8.0), vec2(1936.0, 1056.0));
+    (window.info.outer_rect, window.info.inner_rect) = (Some(full), Some(full));
+    window.info.maximized = Some(true);
+    window.size = full.size();
+    window.until("something plays", |a| a.now.track.is_some());
+    window.press(Key::P, Modifiers::NONE);
+    obey(&mut window);
+    assert_eq!((window.size.x, window.info.maximized), (380.0, Some(false)));
+    // Only the large window has room to choose a device.
+    window.app.pick_device = true;
+    window.frame(vec![]);
+    obey(&mut window);
+    assert_eq!((window.size, window.info.maximized), (vec2(1280.0, 800.0), Some(true)));
 }
 
 #[test]
@@ -262,12 +442,14 @@ fn the_soloist_folder_can_be_clicked() {
 }
 
 #[test]
-fn the_home_page_needs_only_the_library() {
+fn the_home_page_needs_only_the_library_and_what_was_played() {
     let mut window = Window::open("home", |_| None);
     window.app.open(Page::Home);
     window.until("albums and playlists", |a| loaded(a, &Source::Albums, 0..20) && loaded(a, &Source::Playlists, 0..18));
     window.run(Duration::from_millis(100));
-    let known = ["me/playlists", "me/albums", "me/tracks", "me/player", "me/library/contains", "api/token", "/image/"];
+    let known = ["me/playlists", "me/albums", "me/tracks", "me/player", "me/top", "/playlists/", "/artists/"];
+    let known =
+        [&known[..], &["me/library/contains", "api/token", "/image/", "/oembed?url=spotify%3Aplaylist"]].concat();
     for request in window.mock.seen() {
         assert!(known.iter().any(|part| request.path.contains(part)), "asked for {}", request.path);
     }
@@ -297,8 +479,9 @@ fn arrows_move_between_cards_in_both_directions() {
 #[test]
 fn the_queue_follows_the_song_and_is_checked_afterwards() {
     let mut window = Window::open("queue", |_| None);
-    window.app.roomy = true;
-    window.app.open(Page::List(Source::Queue, None));
+    // Keys mean nothing before that.
+    window.until("the session", |a| matches!(a.stage, Stage::Open));
+    window.press(Key::N, Modifiers::NONE);
     window.until("the queue", |a| loaded(a, &Source::Queue, 0..20) && a.now.track.is_some());
     window.run(SETTLE + Duration::from_millis(100));
     let asked = window.asked("player/queue");
@@ -362,6 +545,39 @@ fn a_search_shows_every_kind_and_enter_plays_the_best_song() {
 }
 
 #[test]
+fn a_wide_window_shows_twice_as_many_songs_and_the_arrows_reach_them() {
+    let mut window = Window::open("wide", |_| None);
+    window.size = vec2(2200.0, 1240.0);
+    window.app.open(Page::Search);
+    window.app.query = "harbour".into();
+    window.app.typed(true);
+    window.until("results", |a| loaded(a, &Source::Search("harbour".into(), Tab::Artists), 0..3));
+    window.run(Duration::from_millis(50));
+    for _ in 0..2 * TOP_SONGS + 3 {
+        window.press(Key::ArrowDown, Modifiers::NONE);
+    }
+    assert_eq!(window.selected(), Some(2 * TOP_SONGS - 1));
+}
+
+#[test]
+fn the_playlists_on_the_home_page_begin_with_those_that_are_not_tiles() {
+    let mut window = Window::open("order", |_| None);
+    window.app.open(Page::Home);
+    window.until("the tiles", |a| a.favourites().iter().all(Option::is_some));
+    window.until("the playlists", |a| loaded(a, &Source::Playlists, 0..18));
+    let tiles = window.app.favourites();
+    let slots = &window.app.lists[&Source::Playlists].slots;
+    let is_tile = |index: usize| match &slots[index] {
+        Some(Item::Shelf(shelf)) => tiles.iter().flatten().any(|t| t.uri() == shelf.uri()),
+        _ => panic!("no playlist"),
+    };
+    let all: Vec<_> = window.app.order(&Source::Playlists, slots.len()).into_iter().flatten().collect();
+    assert_eq!(all.len(), slots.len(), "a playlist is missing");
+    let first = all.iter().position(|i| is_tile(*i)).expect("some playlists are tiles");
+    assert!(first > 0 && all[first..].iter().all(|i| is_tile(*i)));
+}
+
+#[test]
 fn the_big_button_starts_a_list_and_then_pauses_it() {
     let mut window = Window::open("button", |_| None);
     window.until("the playlists", |a| loaded(a, &Source::Playlists, 0..5) && a.now.track.is_some());
@@ -372,7 +588,7 @@ fn the_big_button_starts_a_list_and_then_pauses_it() {
     let mut acts = 0;
     // Somewhere below the cover, at the left edge.
     for y in (200..330).step_by(10) {
-        window.click(252.0 + 47.0, y as f32);
+        window.click(55.0, y as f32);
         window.run(Duration::from_millis(30));
         if window.asked("me/player/play") > 0 {
             acts = y;
@@ -382,7 +598,7 @@ fn the_big_button_starts_a_list_and_then_pauses_it() {
     assert!(acts > 0, "no button");
     assert_eq!(window.app.now.context.as_deref(), Some(&*shelf.uri()));
     assert!(window.app.now.playing);
-    window.click(252.0 + 47.0, acts as f32);
+    window.click(55.0, acts as f32);
     window.run(Duration::from_millis(50));
     assert_eq!((window.asked("me/player/play"), window.asked("me/player/pause")), (1, 1));
 }
@@ -433,7 +649,8 @@ fn rows_from_last_time_never_replace_newer_ones() {
 
 #[test]
 fn coming_back_after_a_while_looks_for_changes() {
-    let mut window = Window::open("back", |_| None);
+    let mut window = Window::open("again", |_| None);
+    window.app.open(Page::Home);
     window.until("playlists", |app| loaded(app, &Source::Playlists, 0..1));
     let asked = |w: &Window| w.mock.seen().iter().filter(|r| r.path.contains("me/playlists")).count();
     let before = asked(&window);
@@ -515,7 +732,7 @@ fn a_line_of_the_lyrics_starts_the_song_there() {
     window.scroll(-200.0);
     window.run(Duration::from_millis(300));
     let before = window.app.now.position();
-    window.click(400.0, 300.0);
+    window.click(850.0, 200.0);
     window.run(Duration::from_millis(30));
     assert!(window.app.now.position() < before && window.app.follow.on);
 }
@@ -557,10 +774,11 @@ fn signing_out_asks_first() {
     window.until("a song", |a| a.now.track.is_some());
     window.app.open(Page::Settings);
     window.app.part = Part::Privacy;
-    let mut y = 170;
+    // Below the names of the parts.
+    let mut y = 200;
     while !window.app.leaving {
         assert!(y < 500, "no button");
-        window.click(252.0 + 40.0, y as f32);
+        window.click(48.0, y as f32);
         y += 10;
     }
     assert!(matches!(window.app.stage, Stage::Open));
@@ -782,4 +1000,411 @@ fn the_last_of_quick_changes_to_a_heart_wins() {
     assert_eq!(window.app.saved.get(&uri), Some(&false));
     let last = window.mock.seen().into_iter().rfind(|r| r.method != "GET" && !r.path.contains("api/token"));
     assert_eq!(last.unwrap().method, "DELETE");
+}
+
+#[test]
+fn the_song_opens_large_and_leads_back_to_where_it_was_opened() {
+    let mut window = Window::open("large", |_| None);
+    window.until("a song", |a| a.now.track.is_some());
+    let library = Page::List(Source::Liked, None);
+    // On the cover, at the top right.
+    window.click(900.0, 200.0);
+    window.frame(vec![]);
+    assert_eq!(window.app.view().page, Page::Playing);
+    window.press(Key::K, Modifiers::NONE);
+    assert_eq!(window.app.view().page, Page::Lyrics);
+    window.press(Key::N, Modifiers::NONE);
+    assert_eq!(window.app.view().page, Page::Playing);
+    // Now it is on the left.
+    window.click(300.0, 300.0);
+    window.frame(vec![]);
+    assert_eq!(window.app.view().page, library);
+    window.press(Key::N, Modifiers::NONE);
+    window.press(Key::K, Modifiers::COMMAND);
+    window.frame(vec![]);
+    assert_eq!(window.app.view().page, Page::Search);
+    window.press(Key::Escape, Modifiers::NONE);
+    window.press(Key::ArrowLeft, Modifiers::ALT);
+    window.press(Key::ArrowLeft, Modifiers::ALT);
+    assert_eq!(window.app.view().page, library);
+}
+
+#[test]
+fn the_keys_choose_a_song_that_comes_next() {
+    let mut window = Window::open("next", |_| None);
+    window.until("a song", |a| a.now.track.is_some());
+    window.press(Key::N, Modifiers::NONE);
+    window.until("the queue", |a| loaded(a, &Source::Queue, 0..5));
+    let Some(Item::Track(third)) = window.app.lists[&Source::Queue].slots[2].clone() else { panic!() };
+    for _ in 0..3 {
+        window.press(Key::ArrowDown, Modifiers::NONE);
+    }
+    assert_eq!(window.selected(), Some(2));
+    window.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(window.app.now.track.as_ref().map(|t| &t.uri), Some(&third.uri));
+}
+
+fn no_permission(r: &Request) -> Answer {
+    let no = br#"{"error":{"status":401,"message":"Permissions missing"}}"#.to_vec();
+    (r.path.contains("recently-played") || r.path.contains("me/top")).then_some((401, vec![], no))
+}
+
+#[test]
+fn a_session_without_the_right_to_see_what_was_played_still_works_and_can_ask_for_it() {
+    let mut window = Window::open("allow", no_permission);
+    window.app.open(Page::Home);
+    let missing = |a: &App| a.lists.get(&Source::Recent).and_then(|l| l.failed.clone()) == Some(Error::Permission);
+    window.until("the refusal", missing);
+    window.until("the library", |a| loaded(a, &Source::Playlists, 0..18));
+    window.run(Duration::from_millis(200));
+    // Not an end of the session, and nothing to ask for again and again.
+    assert!(matches!(window.app.stage, Stage::Open));
+    assert_eq!(window.asked("recently-played"), 1);
+    assert!(window.app.toast.is_none());
+
+    // The library stays open while the browser asks, and also when the answer is no.
+    window.app.run(&window.ctx.clone(), vec![Act::Allow(true)]);
+    window.until("the browser", |a| a.allowing.is_some());
+    assert!(matches!(window.app.stage, Stage::Open));
+    let link = window.app.allowing.clone().unwrap();
+    assert!(link.contains("user-read-recently-played") && link.contains("user-top-read"));
+    window.app.run(&window.ctx.clone(), vec![Act::Allow(false)]);
+    window.run(Duration::from_millis(100));
+    assert!(window.app.allowing.is_none() && matches!(window.app.stage, Stage::Open));
+
+    // Allowed in the browser.
+    window.mock.script(|_| None);
+    window.app.run(&window.ctx.clone(), vec![Act::Allow(true)]);
+    window.until("the browser", |a| a.allowing.is_some());
+    let link = window.app.allowing.clone().unwrap();
+    let part =
+        |name: &str| crate::net::decode(link.split_once(&format!("{name}=")).unwrap().1.split('&').next().unwrap());
+    let (state, back) = (part("state").unwrap(), part("redirect_uri").unwrap());
+    let host = back.trim_start_matches("http://").trim_end_matches("/callback").to_owned();
+    let mut browser = std::net::TcpStream::connect(&host).unwrap();
+    write!(browser, "GET /callback?code=yes&state={state} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    window.until("what was played", |a| loaded(a, &Source::Recent, 0..5) && loaded(a, &Source::TopSongs, 0..5));
+    assert!(window.app.allowing.is_none());
+}
+
+#[test]
+fn a_new_song_brings_the_last_one_to_what_was_played() {
+    let mut window = Window::open("replay", |_| None);
+    window.app.open(Page::Home);
+    window.until("what was played", |a| loaded(a, &Source::Recent, 0..5) && a.now.track.is_some());
+    window.run(Duration::from_millis(300));
+    let asked = window.asked("recently-played");
+    assert_eq!(asked, 1);
+    // One playlist can't be read. It isn't asked for each time.
+    assert_eq!(window.asked("playlists/secret"), 1);
+    let mut now = window.app.now.clone();
+    now.track = Some(Track { uri: "spotify:track:other".into(), ..now.track.unwrap() });
+    window.app.hear(now);
+    window.run(Duration::from_millis(500));
+    assert_eq!(window.asked("recently-played"), asked, "asked before Spotify knows");
+    // The stand-in server still plays the song before, which starts the wait again.
+    window.run(2 * PLAYED);
+    assert!(window.asked("recently-played") > asked, "never asked again");
+    assert_eq!(window.asked("playlists/secret"), 1);
+}
+
+#[test]
+fn liked_songs_open_from_what_was_played() {
+    let mut window = Window::open("liked-card", |_| None);
+    window.app.open(Page::List(Source::Recent, None));
+    window.until("what was played", |a| loaded(a, &Source::Recent, 0..5));
+    let slots = &window.app.lists[&Source::Recent].slots;
+    let at = slots.iter().position(|s| matches!(s, Some(Item::Shelf(s)) if s.kind == Kind::Liked)).unwrap();
+    window.app.play(&Source::Recent, at);
+    assert_eq!(window.app.view().page, Page::List(Source::Liked, None));
+}
+
+#[test]
+fn what_was_played_opens_group_by_group() {
+    let mut window = Window::open("days", |_| None);
+    window.app.open(Page::List(Source::Recent, None));
+    window.until("what was played", |a| loaded(a, &Source::Played, 0..50) && !a.lines.is_empty());
+    window.until("the saved songs", |a| loaded(a, &Source::Liked, 0..50));
+    window.frame(vec![]);
+    let groups = window.app.lines.len();
+    assert!(window.app.lines.iter().any(|l| matches!(l, super::days::Line::Group(_))));
+    window.press(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(window.selected(), Some(0));
+    window.press(Key::Enter, Modifiers::NONE);
+    window.frame(vec![]);
+    let songs = window.app.lines.len() - groups;
+    assert!(songs > 1 && window.app.lines[1..=songs].iter().all(|l| matches!(l, super::days::Line::Song(..))));
+    // The songs below it are chosen and played like in any list.
+    window.press(Key::ArrowDown, Modifiers::NONE);
+    window.press(Key::ArrowDown, Modifiers::NONE);
+    let super::days::Line::Song(source, index) = window.app.lines[2].clone() else { panic!() };
+    let Some(Item::Track(song)) = window.app.lists[&source].slots[index].clone() else { panic!() };
+    window.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(window.app.now.track.as_ref().map(|t| &t.uri), Some(&song.uri));
+    // It stays open while newer songs arrive, and closes with a click.
+    window.app.back();
+    window.frame(vec![]);
+    assert_eq!(window.app.lines.len(), groups + songs);
+    window.click(500.0, 230.0);
+    window.frame(vec![]);
+    assert_eq!(window.app.lines.len(), groups);
+    window.app.sign_out();
+    assert!(window.app.lines.is_empty() && window.app.unfolded.is_empty());
+}
+
+#[test]
+fn a_top_song_on_the_home_page_plays_with_one_click() {
+    let mut window = Window::open("song-card", |_| None);
+    window.size = vec2(1280.0, 800.0);
+    window.app.open(Page::Home);
+    window.until("the home page", |a| {
+        loaded(a, &Source::TopSongs, 0..5) && loaded(a, &Source::Recent, 0..5) && loaded(a, &Source::Playlists, 0..18)
+    });
+    let song = |a: &App, at: usize| match &a.lists[&Source::TopSongs].slots[at] {
+        Some(Item::Track(t)) => t.uri.clone(),
+        _ => panic!("no song"),
+    };
+    // Far enough down that the second card is under the pointer.
+    window.scroll(422.0);
+    window.run(Duration::from_millis(400));
+    window.click(260.0, 430.0);
+    assert_eq!(window.app.now.track.as_ref().map(|t| t.uri.clone()), Some(song(&window.app, 1)));
+    assert_eq!(window.app.view().page, Page::Home);
+}
+
+#[test]
+fn the_tiles_are_what_is_played_most_and_playlists_until_that_is_known() {
+    let names = |a: &App| a.favourites().iter().map(|s| s.as_ref().map(|s| s.name.to_string())).collect::<Vec<_>>();
+    let mut window = Window::open("tiles-old", no_permission);
+    window.app.open(Page::Home);
+    assert_eq!(names(&window.app), vec![None; 8]);
+    window.until("the tiles", |a| names(a).iter().all(Option::is_some));
+    let tiles = names(&window.app);
+    assert_eq!(tiles.len(), 8);
+    assert_eq!(tiles[..2], ["Morning, slowly", "Deep work"].map(|s| Some(s.to_owned())));
+
+    let mut window = Window::open("tiles", |_| None);
+    window.app.open(Page::Home);
+    window.until("the tiles", |a| names(a).iter().all(Option::is_some));
+    let tiles = names(&window.app);
+    assert_eq!(tiles.len(), 8);
+    // Most of the last fifty songs are from there.
+    assert_eq!(tiles[0].as_deref(), Some("Summer in Porto"));
+    // An album that was played more than once is among them too.
+    assert!(tiles.contains(&Some("Paper Orchard".into())), "{tiles:?}");
+    // Each once.
+    assert!(tiles.iter().all(|t| tiles.iter().filter(|other| *other == t).count() == 1));
+
+    // What is pinned comes first, in that order, and stays for the next start.
+    let pick = |a: &App, at: usize| a.favourites()[at].clone().unwrap();
+    let (last, third) = (pick(&window.app, 7), pick(&window.app, 2));
+    window.app.pin(last.clone());
+    window.app.pin(third.clone());
+    let now = names(&window.app);
+    assert_eq!(now[..3], [&last, &third, &pick(&window.app, 2)].map(|s| Some(s.name.to_string())));
+    assert_eq!((now.len(), now[2].as_deref()), (8, Some("Summer in Porto")));
+    assert_eq!(window.app.paths.load().pinned, [last.clone(), third]);
+    window.app.pin(last);
+    assert_eq!(window.app.config.pinned.len(), 1);
+    // The second tile, on its name.
+    window.run(Duration::from_millis(50));
+    window.click(500.0, 116.0);
+    assert!(matches!(&window.app.view().page, Page::List(Source::Playlist(id), Some(_)) if &**id == "playlist16"));
+    window.app.sign_out();
+    assert!(window.app.paths.load().pinned.is_empty());
+}
+
+#[test]
+fn a_pasted_link_finds_what_searching_cannot() {
+    let mut window = Window::open("link", |_| None);
+    for (link, tab, name) in [
+        ("https://open.spotify.com/intl-de/playlist/secret?si=abc", Tab::Playlists, "Rainy Day Mix"),
+        ("spotify:playlist:playlist16", Tab::Playlists, "Summer in Porto"),
+        ("https://open.spotify.com/artist/artist7", Tab::Artists, "Saltworks"),
+        ("https://open.spotify.com/album/album20", Tab::Albums, "Hollow Hours"),
+    ] {
+        window.app.query = link.into();
+        window.app.open(Page::Search);
+        window.app.typed(true);
+        let source = Source::Search(link.into(), tab);
+        window.until("the link", |a| loaded(a, &source, 0..1));
+        let slots = &window.app.lists[&source].slots;
+        assert!(matches!(&slots[..], [Some(Item::Shelf(shelf))] if &*shelf.name == name), "{link}: {slots:?}");
+    }
+    assert_eq!(window.asked("v1/search"), 0);
+}
+
+#[test]
+fn the_side_buttons_of_a_mouse_go_back_and_forward() {
+    use egui::PointerButton::{Extra1, Extra2};
+    let mut window = Window::open("side-buttons", |_| None);
+    window.app.open(Page::Home);
+    window.app.open(Page::List(Source::Albums, None));
+    window.app.focus_search = true;
+    window.run(Duration::from_millis(50));
+    assert!(window.app.view().page == Page::Search && window.ctx.text_edit_focused());
+    // Wherever the pointer is, here on the cover of the player.
+    let mut after = |button| {
+        window.click_with(button, 1000.0, 200.0);
+        assert!(!window.ctx.text_edit_focused());
+        window.app.view().page.clone()
+    };
+    let albums = Page::List(Source::Albums, None);
+    assert_eq!(after(Extra1), albums);
+    assert_eq!(after(Extra1), Page::Home);
+    assert_eq!(after(Extra2), albums);
+    assert_eq!(after(Extra2), Page::Search);
+    assert_eq!(after(Extra2), Page::Search);
+}
+
+#[test]
+fn a_page_takes_clicks_where_it_is_drawn_while_it_comes_in() {
+    let mut window = Window::open("coming", |_| None);
+    window.app.open(Page::List(Source::Albums, None));
+    window.until("the albums", |a| loaded(a, &Source::Albums, 0..20) && a.columns > 1);
+    window.app.act(Do::Back);
+    window.run(Duration::from_millis(400));
+
+    window.after(0.0);
+    window.app.act(Do::Forward);
+    window.frame(vec![]);
+    let first = window.place(("row", 0));
+    // Only just on it, and beside it once the page stands still.
+    let at = first.right_center() - vec2(3.0, 0.0);
+    window.click(at.x, at.y);
+    assert!(matches!(&window.app.view().page, Page::List(Source::Album(_), Some(_))));
+
+    window.app.act(Do::Back);
+    window.frame(vec![]);
+    window.after(1.0);
+    window.frame(vec![]);
+    let rest = window.place(("row", 0));
+    assert_eq!(first.translate(vec2(-12.0, 0.0)), rest);
+    assert!(!rest.contains(at));
+}
+
+#[test]
+fn keys_count_at_once_while_a_page_comes_in() {
+    let mut window = Window::open("coming-keys", |_| None);
+    window.until("songs", |a| loaded(a, &Source::Liked, 0..50));
+    window.app.open(Page::Home);
+    window.run(Duration::from_millis(400));
+    window.after(0.0);
+    window.press(Key::ArrowLeft, Modifiers::ALT);
+    window.press(Key::ArrowDown, Modifiers::NONE);
+    window.press(Key::ArrowDown, Modifiers::NONE);
+    assert!(window.app.motion.now().is_some());
+    assert_eq!((&window.app.view().page, window.selected()), (&Page::List(Source::Liked, None), Some(1)));
+}
+
+#[test]
+fn nothing_is_drawn_any_more_once_the_page_stands_still() {
+    let mut window = Window::open("rest", |_| None);
+    window.until("songs", |a| loaded(a, &Source::Liked, 0..50) && a.now.track.is_some());
+    window.run(Duration::from_millis(400));
+    let steps = [
+        (Act::Open(Page::Settings), Step::Page, false),
+        (Act::Do(Do::Back), Step::Page, true),
+        (Act::NowPlaying, Step::Cover, false),
+        (Act::Lyrics, Step::Words, false),
+        (Act::Leave, Step::Cover, true),
+    ];
+    window.after(0.0);
+    for (act, step, back) in steps {
+        window.app.run(&window.ctx.clone(), vec![act]);
+        assert_eq!(window.frame(vec![]), Duration::ZERO);
+        assert_eq!(window.app.motion.now(), Some((step, back, 1.0)));
+        window.after(0.08);
+        assert_eq!(window.frame(vec![]), Duration::ZERO);
+        assert_eq!(window.app.motion.now().map(|now| now.2 < 0.2), Some(true));
+        window.after(0.09);
+        window.frame(vec![]);
+        assert_eq!(window.app.motion.now(), None);
+        window.after(0.01);
+        assert!(window.frame(vec![]) > Duration::ZERO, "still drawing after {step:?}");
+    }
+}
+
+#[test]
+fn quick_steps_back_end_on_the_right_page_and_never_take_longer() {
+    let mut window = Window::open("quick", |_| None);
+    window.until("songs", |a| loaded(a, &Source::Liked, 0..50));
+    for page in [Page::Settings, Page::Home, Page::List(Source::Albums, None), Page::Search] {
+        window.app.open(page);
+    }
+    window.run(Duration::from_millis(400));
+    window.after(0.0);
+    let mut last = 1.0;
+    for page in [Page::List(Source::Albums, None), Page::Home, Page::Settings] {
+        window.press(Key::ArrowLeft, Modifiers::ALT);
+        assert_eq!(window.app.view().page, page);
+        let (step, back, left) = window.app.motion.now().unwrap();
+        assert!(step == Step::Page && back && left <= last, "{left} after {last}");
+        last = left;
+        window.after(0.04);
+    }
+    // The other way, before the last step was over.
+    window.press(Key::ArrowRight, Modifiers::ALT);
+    assert_eq!(window.app.view().page, Page::Home);
+    assert!(window.app.motion.now().is_some_and(|(_, back, left)| !back && left <= last));
+    // Holding the key.
+    for _ in 0..12 {
+        window.after(0.033);
+        window.press(Key::ArrowLeft, Modifiers::ALT);
+        window.after(0.033);
+        window.press(Key::ArrowRight, Modifiers::ALT);
+    }
+    assert_eq!(window.app.view().page, Page::Home);
+    assert_eq!(window.app.motion.now(), None);
+}
+
+#[test]
+fn typing_a_search_moves_nothing_after_its_page_is_open() {
+    let mut window = Window::open("typing", |_| None);
+    window.until("songs", |a| loaded(a, &Source::Liked, 0..50));
+    window.run(Duration::from_millis(400));
+    window.after(0.0);
+    window.press(Key::K, Modifiers::COMMAND);
+    assert_eq!(window.app.view().page, Page::Search);
+    // From its very first frame, or the page would show, vanish and come in.
+    assert_eq!(window.app.motion.now(), Some((Step::Page, false, 1.0)));
+    window.after(0.2);
+    window.frame(vec![]);
+    for letter in "harbour".chars() {
+        window.after(0.05);
+        window.frame(vec![Event::Text(letter.into())]);
+        assert_eq!(window.app.motion.now(), None);
+    }
+    window.clock = None;
+    window.until("the results", |a| {
+        assert_eq!(a.motion.now(), None);
+        &*a.shown == "harbour"
+    });
+}
+
+#[test]
+fn nothing_moves_at_the_start_or_when_the_window_comes_back() {
+    let mut window = Window::open("still", |_| None);
+    window.until("songs", |a| {
+        assert_eq!(a.motion.now(), None);
+        loaded(a, &Source::Liked, 0..50)
+    });
+    window.run(Duration::from_millis(400));
+    window.after(0.0);
+    window.app.open(Page::Home);
+    window.app.back();
+    window.frame(vec![]);
+    assert_eq!(window.app.motion.now(), None);
+}
+
+#[test]
+fn the_window_is_named_after_the_song() {
+    let mut window = Window::open("title", |_| None);
+    assert_eq!(window.app.window_title(), "Hush");
+    window.until("a song", |a| a.now.track.is_some());
+    let track = window.app.now.track.as_mut().unwrap();
+    (track.by, track.name) = ("Two, Three".into(), "One\nFour".into());
+    assert_eq!(window.app.window_title(), "Two, Three - OneFour");
+    window.app.now.track.as_mut().unwrap().by = "".into();
+    assert_eq!(window.app.window_title(), "OneFour");
 }

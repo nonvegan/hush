@@ -1,18 +1,19 @@
 //! The words of the song, moving along with it.
 
-use super::lists::{note, waiting};
+use super::lists::{EDGE, note, waiting};
 use super::{Act, App, Do, widgets};
 use crate::lyrics::{Line, Lyrics, current};
 use crate::model::Text;
 use crate::theme::{self, Palette};
 use eframe::egui::{
-    self, Align2, CursorIcon, FontId, Frame, Galley, Id, Key, Modifiers, Rect, RichText, Role, ScrollArea, Sense, Ui,
-    WidgetInfo, pos2, vec2,
+    self, Align2, FontId, Frame, Galley, Id, Key, Modifiers, Rect, RichText, Role, ScrollArea, Ui, WidgetInfo, pos2,
+    vec2,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const WIDEST: f32 = 680.0;
+const MARGIN: f32 = EDGE + 4.0;
 /// Where the current line stands, as a part of the height.
 const EYE: f32 = 0.38;
 /// A line counts as sung this much early, so that it can be read in time.
@@ -64,18 +65,18 @@ impl App {
         match &words.found {
             None => waiting(ui, words.asked, "Looking for lyrics…", p),
             Some(Ok(Lyrics::Timed(lines))) => self.timed(ui, &words.uri, lines, acts, p),
-            Some(Ok(Lyrics::Plain(lines))) => plain(ui, &words.uri, lines, p),
+            Some(Ok(Lyrics::Plain(lines))) => plain(ui, &words.uri, lines, self.mini.on, p),
             Some(Ok(Lyrics::Instrumental)) => note(ui, "Instrumental. This song has no words.", p),
             Some(Ok(Lyrics::Unknown)) => {
                 note(ui, "No lyrics for this song.", p);
-                let at = pos2(ui.max_rect().left() + 24.0, ui.max_rect().top() + 46.0);
+                let at = pos2(ui.max_rect().left() + MARGIN, ui.max_rect().top() + 46.0);
                 widgets::text(ui, at, "LRCLIB doesn't have them.", 12.5, 400.0, p.faint, 300.0);
             }
             Some(Err(_)) => {
                 note(ui, "Can't reach LRCLIB.", p);
                 ui.add_space(44.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(24.0);
+                    ui.add_space(MARGIN);
                     if ui.button("Try again").clicked() {
                         acts.push(Act::Words);
                     }
@@ -93,8 +94,8 @@ impl App {
     /// Asks before the first song is looked up.
     fn offer_lyrics(&mut self, ui: &mut Ui, acts: &mut Vec<Act>, p: Palette) {
         ScrollArea::vertical().id_salt("offer").auto_shrink(false).show(ui, |ui| {
-            Frame::NONE.inner_margin(egui::Margin::same(24)).show(ui, |ui| {
-                ui.set_max_width(520.0);
+            Frame::NONE.inner_margin(egui::Margin::symmetric(MARGIN as i8, 20)).show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(520.0));
                 ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
                 let width = ui.available_width();
                 ui.label(theme::line("Show lyrics?", 19.0, 700.0, p.text, width));
@@ -121,8 +122,12 @@ impl App {
     fn timed(&mut self, ui: &mut Ui, uri: &Text, lines: &[Line], acts: &mut Vec<Act>, p: Palette) {
         let area = ui.max_rect();
         let small = area.width() < 600.0 || area.height() < 380.0;
-        let (size, row, gap) = if small { (20.0, 27.0, 10.0) } else { (24.0, 32.0, 14.0) };
-        let (left, width) = column(area);
+        let (size, row, gap) = match small {
+            _ if self.mini.on => (17.0, 23.0, 9.0),
+            true => (20.0, 27.0, 10.0),
+            false => (24.0, 32.0, 14.0),
+        };
+        let (left, width) = column(area, self.mini.on);
         // egui keeps the shapes of the letters, so that this costs little in later frames.
         let mut y = area.height() * EYE;
         let laid: Vec<(f32, Option<Arc<Galley>>, f32)> = lines
@@ -182,9 +187,8 @@ impl App {
                     continue;
                 };
                 let rect = Rect::from_min_size(pos2(left, y), vec2(width, *tall));
-                let response = ui.interact(rect, Id::unique(("lyric", index)), Sense::click());
+                let response = widgets::press(ui, rect, Id::unique(("lyric", index)));
                 response.widget_info(|| WidgetInfo::selected(Role::Button, true, at == Some(index), &*line.words));
-                let response = response.on_hover_cursor(CursorIcon::PointingHand);
                 let color = if response.hovered() || response.has_focus() { p.text } else { color };
                 ui.painter().galley(rect.min, galley.clone(), color);
                 if response.clicked() {
@@ -234,19 +238,20 @@ impl App {
     }
 }
 
-/// Where the words begin, and how wide they can be.
-fn column(area: Rect) -> (f32, f32) {
-    let width = (area.width() - 48.0).min(WIDEST);
-    (area.left() + ((area.width() - width) / 2.0).max(24.0), width)
+/// Where the words begin, which is below the tabs, and how wide they can be.
+fn column(area: Rect, small: bool) -> (f32, f32) {
+    // In the small window they stand in line with the song below.
+    let margin = if small { 14.0 } else { MARGIN };
+    (area.left() + margin, (area.width() - 2.0 * margin).min(WIDEST))
 }
 
 fn source(ui: &Ui, at: egui::Pos2, p: Palette) {
     ui.painter().text(at, Align2::LEFT_TOP, "Lyrics from LRCLIB", FontId::proportional(12.0), p.faint);
 }
 
-fn plain(ui: &mut Ui, uri: &Text, lines: &[Text], p: Palette) {
+fn plain(ui: &mut Ui, uri: &Text, lines: &[Text], small: bool, p: Palette) {
     let area = ui.max_rect();
-    let (left, width) = column(area);
+    let (left, width) = column(area, small);
     let laid: Vec<_> = lines
         .iter()
         .map(|line| (!line.is_empty()).then(|| ui.painter().layout_job(theme::lines(line, 16.0, 450.0, 25.0, width))))
@@ -273,7 +278,7 @@ fn pill(ui: &Ui, area: Rect, p: Palette) -> bool {
     let galley = ui.painter().layout_job(theme::line(words, 13.0, 500.0, p.text, 300.0));
     let size = vec2(galley.size().x + 28.0, 32.0);
     let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 36.0), size);
-    let response = ui.interact(rect, Id::unique("follow"), Sense::click());
+    let response = widgets::press(ui, rect, Id::unique("follow"));
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, words));
     ui.painter().rect_filled(rect, 16.0, if response.hovered() { p.rail } else { p.chosen });
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, p.text);

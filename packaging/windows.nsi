@@ -1,0 +1,133 @@
+; The installer for Windows. Built by packaging/windows.sh.
+; Installs for one user, so it needs no administrator rights.
+
+Unicode true
+ManifestDPIAware true
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+
+!include LogicLib.nsh
+!include MUI2.nsh
+!include Sections.nsh
+
+!define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hush"
+!define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
+; Where Task Manager notes that an entry was turned off.
+!define SWITCHES "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+
+Name "Hush"
+OutFile "${OUT}"
+InstallDir "$LOCALAPPDATA\Programs\Hush"
+BrandingText "Hush ${VERSION}"
+
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
+!define MUI_COMPONENTSPAGE_NODESC
+!define MUI_FINISHPAGE_RUN "$INSTDIR\Hush.exe"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Hush will be removed. Your settings and your session stay. To remove them too, cancel, and sign out in Hush first."
+!insertmacro MUI_PAGE_COMPONENTS
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductName" "Hush"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "Hush Setup"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" ""
+
+Section "Hush"
+    SectionIn RO
+    SetOutPath "$INSTDIR"
+    File "/oname=Hush.new.exe" "${PROGRAM}"
+    ; Windows doesn't replace a program while it runs. The new one asks the old one to quit.
+    again:
+    ClearErrors
+    ExecWait '"$INSTDIR\Hush.new.exe" --quit' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Hush is still running. Quit it, then try again." /SD IDCANCEL IDRETRY again
+        Delete "$INSTDIR\Hush.new.exe"
+        SetErrorLevel 1
+        Quit
+    ${EndIf}
+    ; It gives up its lock a moment before it is gone.
+    Sleep 500
+    ClearErrors
+    Delete "$INSTDIR\Hush.exe"
+    Rename "$INSTDIR\Hush.new.exe" "$INSTDIR\Hush.exe"
+    ${If} ${Errors}
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Windows doesn't let go of the old Hush.exe yet." /SD IDCANCEL IDRETRY again
+        Delete "$INSTDIR\Hush.new.exe"
+        SetErrorLevel 1
+        Quit
+    ${EndIf}
+
+    CreateShortcut "$SMPROGRAMS\Hush.lnk" "$INSTDIR\Hush.exe"
+    WriteUninstaller "$INSTDIR\Uninstall.exe"
+    WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Hush"
+    WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\Hush.exe"
+    WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+    WriteRegStr HKCU "${UNINSTALL}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+    WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
+    WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+    SectionGetSize 0 $0
+    WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" $0
+SectionEnd
+
+Section "Shortcut on the desktop" DESKTOP
+    CreateShortcut "$DESKTOP\Hush.lnk" "$INSTDIR\Hush.exe"
+SectionEnd
+
+Section "Start together with Windows" STARTUP
+    ; The same entry that the settings of Hush write.
+    WriteRegStr HKCU "${RUN}" "Hush" '"$INSTDIR\Hush.exe" --background'
+SectionEnd
+
+Section "-What wasn't chosen"
+    ${IfNot} ${SectionIsSelected} ${DESKTOP}
+        Delete "$DESKTOP\Hush.lnk"
+    ${EndIf}
+    ${IfNot} ${SectionIsSelected} ${STARTUP}
+        DeleteRegValue HKCU "${RUN}" "Hush"
+    ${EndIf}
+SectionEnd
+
+Function .onInit
+    ; An update keeps what was chosen before.
+    ${If} ${FileExists} "$INSTDIR\Hush.exe"
+        ${IfNot} ${FileExists} "$DESKTOP\Hush.lnk"
+            !insertmacro UnselectSection ${DESKTOP}
+        ${EndIf}
+        ReadRegStr $0 HKCU "${RUN}" "Hush"
+        ${If} $0 == ""
+            !insertmacro UnselectSection ${STARTUP}
+        ${EndIf}
+    ${EndIf}
+FunctionEnd
+
+Section "Uninstall"
+    again:
+    ClearErrors
+    ExecWait '"$INSTDIR\Hush.exe" --quit' $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 != 0
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Hush is still running. Quit it, then try again." /SD IDCANCEL IDRETRY again
+        SetErrorLevel 1
+        Quit
+    ${EndIf}
+    Sleep 500
+    Delete "$INSTDIR\Hush.exe"
+    Delete "$INSTDIR\Uninstall.exe"
+    RMDir "$INSTDIR"
+    Delete "$SMPROGRAMS\Hush.lnk"
+    Delete "$DESKTOP\Hush.lnk"
+    DeleteRegValue HKCU "${RUN}" "Hush"
+    DeleteRegValue HKCU "${SWITCHES}" "Hush"
+    DeleteRegKey HKCU "${UNINSTALL}"
+SectionEnd

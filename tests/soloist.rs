@@ -26,6 +26,8 @@ fn main() {
             println!("test plays_through_the_loopback_socket ... ok");
             says_when_the_key_is_refused();
             println!("test says_when_the_key_is_refused ... ok");
+            hides_from_web_pages();
+            println!("test hides_from_web_pages ... ok");
             replaces_a_leftover_player();
             println!("test replaces_a_leftover_player ... ok");
             says_why_a_key_was_not_saved();
@@ -63,11 +65,20 @@ fn pretend(args: &[String]) {
     if data.join("expired").exists() {
         std::process::exit(10);
     }
-    assert_eq!(after(args, "--ws"), "127.0.0.1:0");
+    let place = after(args, "--ws");
+    let address: std::net::Ipv4Addr = place.strip_suffix(":0").unwrap().parse().unwrap();
+    assert!(address.is_loopback());
     // Stays behind when this is ended from outside, as on Windows.
     std::fs::write(data.join("soloist.pid"), std::process::id().to_string()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    std::fs::write(data.join("ws.addr"), "127.0.0.1").unwrap();
+    if data.join("refuses-others").exists() && !address.eq(&std::net::Ipv4Addr::LOCALHOST) {
+        std::process::exit(2);
+    }
+    if data.join("only-the-usual").exists() && !address.eq(&std::net::Ipv4Addr::LOCALHOST) {
+        // As documented: it goes on without the port.
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    let listener = TcpListener::bind(place).unwrap();
+    std::fs::write(data.join("ws.addr"), address.to_string()).unwrap();
     std::fs::write(data.join("ws.port"), listener.local_addr().unwrap().port().to_string()).unwrap();
     let wrong = std::fs::read_to_string(data.join("api-key")).is_ok_and(|key| key == "wrong");
     if wrong {
@@ -245,10 +256,11 @@ fn plays_through_the_loopback_socket() {
         ["activate", "play", "pause", "set_volume", "set_repeat_context false", "set_repeat_track true", "play"];
     assert_eq!(names, expected);
 
+    let address = std::fs::read_to_string(data.join("ws.addr")).unwrap();
     let port = std::fs::read_to_string(data.join("ws.port")).unwrap();
     world.engine().stop_player();
     world.wait(|m| matches!(m, Msg::Player(Status::Off)).then_some(()));
-    assert!(std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_err(), "the player must be gone");
+    assert!(std::net::TcpStream::connect(format!("{address}:{port}")).is_err(), "the player must be gone");
 
     // "Play" doesn't wake up a player that was turned off.
     let calls = world.mock.seen().len();
@@ -269,6 +281,25 @@ fn says_when_the_key_is_refused() {
     // The right key is all it takes from here.
     world.engine().save_player_key(Some(me), Secret::new("right".into()));
     world.wait(|m| matches!(m, Msg::Player(Status::Ready)).then_some(()));
+}
+
+/// A page in the browser can try every port of the usual address.
+fn hides_from_web_pages() {
+    for name in ["hidden", "only-the-usual", "refuses-others"] {
+        let unusual = name == "hidden";
+        let mut world = World::new(name);
+        let data = world.root.join("data/soloist");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("hush-key-saved"), "looks right").unwrap();
+        if !unusual {
+            std::fs::write(data.join(name), "").unwrap();
+        }
+        world.engine().start_player(Some(std::env::current_exe().unwrap()));
+        world.wait(|m| matches!(m, Msg::Player(Status::Ready)).then_some(()));
+        let port = std::fs::read_to_string(data.join("ws.port")).unwrap();
+        let open = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok();
+        assert_eq!(open, !unusual || cfg!(target_os = "macos"));
+    }
 }
 
 /// Hush crashed or was ended, and its Soloist is still there.

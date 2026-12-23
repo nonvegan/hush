@@ -3,13 +3,13 @@
 //! Soloist decrypts and plays the music and keeps its own session. This module starts it,
 //! listens to its events and sends it commands, all over a loopback socket.
 
-use crate::secret::private_dir;
+use crate::secret::{private_dir, write_private};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,6 +84,22 @@ pub struct Heard {
     pub explicit: bool,
 }
 
+/// Soloist lets anybody in who finds its port, and web pages may connect to this computer too. They
+/// could try all ports of 127.0.0.1 in seconds. But everything that starts with 127 is this computer, so
+/// one of 16 million other addresses takes them years. Macs only answer on the usual one.
+fn hidden_address() -> Ipv4Addr {
+    let mut bytes = [0; 3];
+    if getrandom::fill(&mut bytes).is_err() {
+        return Ipv4Addr::LOCALHOST;
+    }
+    let [a, b, c] = bytes;
+    let address = Ipv4Addr::new(127, a.clamp(1, 254), b, c.clamp(1, 254));
+    if TcpListener::bind((address, 0)).is_ok() { address } else { Ipv4Addr::LOCALHOST }
+}
+
+/// How long Soloist gets to open its port at an unusual address, before the usual one is tried.
+const OPENING: Duration = Duration::from_secs(if cfg!(feature = "mock") { 1 } else { 10 });
+
 pub struct Home {
     pub data: PathBuf,
     pub cache: PathBuf,
@@ -120,7 +136,7 @@ impl Home {
             private_dir(&self.data).map_err(broken)?;
         }
         let mut command = Command::new(program);
-        command.arg("setup-api-key").arg("--data-dir").arg(&self.data);
+        command.arg("setup-api-key").arg("--data-dir").arg(&self.data).current_dir(&self.data);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         quiet(&mut command);
         let mut child = command.spawn().map_err(broken)?;
@@ -164,16 +180,27 @@ impl Home {
         Err(failed(&why.replace(key.trim(), "…")))
     }
 
-    /// Removes Soloist's key, Spotify session and cached audio.
-    pub fn erase(&self) {
+    /// Removes Soloist's key, Spotify session and cached audio. Returns the folder that stayed.
+    pub fn erase(&self) -> Option<&Path> {
         self.evict();
-        let _ = fs::remove_dir_all(&self.data);
-        let _ = fs::remove_dir_all(&self.cache);
+        // Windows deletes nothing that is still open, and an ended program lets go a little later.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let left = [&self.data, &self.cache].into_iter().find(|dir| {
+                let _ = fs::remove_dir_all(dir);
+                dir.exists()
+            });
+            if left.is_none() || Instant::now() > deadline {
+                return left.map(|dir| &**dir);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn address(&self) -> Option<SocketAddr> {
         let port: u16 = fs::read_to_string(self.data.join("ws.port")).ok()?.trim().parse().ok()?;
-        Some((Ipv4Addr::LOCALHOST, port).into())
+        let address = fs::read_to_string(self.data.join(ADDRESS)).ok().and_then(|a| a.parse::<Ipv4Addr>().ok());
+        Some((address.filter(Ipv4Addr::is_loopback).unwrap_or(Ipv4Addr::LOCALHOST), port).into())
     }
 
     /// Ends a Soloist that a crashed or closed Hush left behind in this folder. It would keep
@@ -189,28 +216,31 @@ impl Home {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        if !answers() {
-            self.tidy();
-        }
+        // Whoever still answers there is not a Soloist of this folder. The number of a port soon
+        // belongs to another program, and that one must not hear what is played.
+        self.tidy();
     }
 
     /// Removes the notes of a Soloist that has ended without doing it itself.
     fn tidy(&self) {
-        for stale in ["soloist.pid", "ws.port", "ws.addr"] {
+        for stale in ["soloist.pid", "ws.port", "ws.addr", ADDRESS] {
             let _ = fs::remove_file(self.data.join(stale));
         }
     }
 
-    fn start(&self, program: &Path) -> io::Result<Child> {
+    fn start(&self, program: &Path, address: Ipv4Addr) -> io::Result<Child> {
         private_dir(&self.data)?;
         private_dir(&self.cache)?;
+        write_private(&self.data.join(ADDRESS), address.to_string().as_bytes())?;
         let mut command = Command::new(program);
         command
-            .args(["--device-name", DEVICE, "--ws", "127.0.0.1:0", "--cache-size", CACHE_MB])
+            .args(["--device-name", DEVICE, "--ws", &format!("{address}:0"), "--cache-size", CACHE_MB])
             .arg("--data-dir")
             .arg(&self.data)
             .arg("--cache-dir")
             .arg(&self.cache)
+            // Windows also looks for missing libraries in the current folder, which can be Downloads.
+            .current_dir(&self.data)
             .stdin(Stdio::null())
             // Only its log says why signing in fails. `watch` picks that out and drops the rest,
             // because the log can also name what is being played.
@@ -270,22 +300,26 @@ fn end_leftover(pid: u32) -> bool {
         quiet(&mut command);
         command.status().is_ok_and(|s| s.success())
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        let name = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        let name = if cfg!(target_os = "linux") {
+            fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default()
+        } else {
+            // The whole path, on a Mac.
+            let said = Command::new("/bin/ps").args(["-o", "comm=", "-p", &pid.to_string()]).output();
+            let path = said.map(|said| String::from_utf8_lossy(&said.stdout).trim().to_owned()).unwrap_or_default();
+            path.rsplit('/').next().unwrap_or_default().to_owned()
+        };
         let pid = i32::try_from(pid).ok().filter(|_| name.starts_with(PROGRAM));
         let pid = pid.and_then(rustix::process::Pid::from_raw);
         pid.is_some_and(|pid| rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_ok())
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = pid;
-        false
     }
 }
 
 /// Left in Soloist's folder once it has a key.
 const KEY_SAVED: &str = "hush-key-saved";
+/// The address that Soloist was told to listen on.
+const ADDRESS: &str = "hush-address";
 /// Left in Soloist's folder once an account has been connected.
 const PAIRED: &str = "hush-paired";
 
@@ -499,48 +533,50 @@ pub fn run(
     status(Status::Starting);
     notes.clear();
     home.evict();
-    // One that couldn't be ended is used instead of starting a second one.
-    let adopted = home.address().filter(|a| connect(*a, Duration::from_millis(500)).is_ok());
-    let mut child = match adopted {
-        Some(_) => None,
-        None => match home.start(program) {
-            Ok(child) => Some(child),
+    let mut address = hidden_address();
+    let ended = loop {
+        let mut child = match home.start(program, address) {
+            Ok(child) => child,
             Err(e) => return status(Status::Failed(format!("Could not start Soloist: {}", e.kind()))),
-        },
-    };
-    let (tx, signs) = mpsc::channel();
-    let said = Said::default();
-    if let Some(child) = &mut child {
+        };
+        let (tx, signs) = mpsc::channel();
+        let said = Said::default();
         if let Some(log) = child.stdout.take() {
             watch(log, tx.clone(), said.clone(), notes.clone());
         }
         if let Some(log) = child.stderr.take() {
             watch(log, tx, said.clone(), notes.clone());
         }
-    }
-    let ended = listen(home, child.as_mut(), &signs, &said, stop, &status, &event);
-    if let Some(mut child) = child {
+        let patience = (address != Ipv4Addr::LOCALHOST).then_some(OPENING);
+        let ended = listen(home, &mut child, &signs, &said, stop, patience, &status, &event);
         end(&mut child);
         home.tidy();
-    }
+        match ended {
+            Some(ended) => break ended,
+            None => address = Ipv4Addr::LOCALHOST,
+        }
+    };
     event(Event::Active(false));
     event(Event::SignedIn(false));
     status(ended);
 }
 
+/// Returns nothing if Soloist opens no port within `patience`, or ends without having opened one.
+#[allow(clippy::too_many_arguments)]
 fn listen(
     home: &Home,
-    mut child: Option<&mut Child>,
+    child: &mut Child,
     signs: &Receiver<Sign>,
     said: &Said,
     stop: &AtomicBool,
+    patience: Option<Duration>,
     status: &impl Fn(Status),
     event: &impl Fn(Event),
-) -> Status {
+) -> Option<Status> {
     let mut pairing = Pairing::default();
     let mut told = Status::Starting;
     let mut exited = || {
-        let code = child.as_mut()?.try_wait().ok()??;
+        let code = child.try_wait().ok()??;
         Some(match code.code() {
             Some(EXPIRED) => Status::Expired,
             Some(0) => Status::Off,
@@ -558,23 +594,28 @@ fn listen(
         let started = Instant::now();
         let mut socket = loop {
             if stop.load(Ordering::Relaxed) {
-                return Status::Off;
+                return Some(Status::Off);
             }
             if let Some(end) = exited() {
-                return end;
+                // It may also refuse such an address.
+                let again = patience.is_some() && home.address().is_none() && matches!(end, Status::Failed(_));
+                return (!again).then_some(end);
             }
             if let Some(socket) = home.address().and_then(|a| connect(a, Duration::from_millis(500)).ok()) {
                 break socket;
             }
+            if patience.is_some_and(|patience| started.elapsed() > patience) && home.address().is_none() {
+                return None;
+            }
             if started.elapsed() > Duration::from_secs(30) {
-                return Status::Failed("Soloist started but doesn't answer.".into());
+                return Some(Status::Failed("Soloist started but doesn't answer.".into()));
             }
             std::thread::sleep(Duration::from_millis(30));
         };
         let mut connected = false;
         loop {
             if stop.load(Ordering::Relaxed) {
-                return Status::Off;
+                return Some(Status::Off);
             }
             signs.try_iter().for_each(|sign| pairing.hear(sign, Instant::now()));
             let now = pairing.status(Instant::now());
@@ -601,14 +642,14 @@ fn listen(
                     if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
                 {
                     if let Some(end) = exited() {
-                        return end;
+                        return Some(end);
                     }
                 }
                 Err(_) => {
                     std::thread::sleep(Duration::from_millis(100));
                     match exited() {
-                        Some(end) => return end,
-                        None if home.address().is_none() => return Status::Off,
+                        Some(end) => return Some(end),
+                        None if home.address().is_none() => return Some(Status::Off),
                         None => continue 'connect,
                     }
                 }
@@ -688,11 +729,12 @@ pub fn find(chosen: Option<&Path>) -> Option<PathBuf> {
     let usual = folder();
     let inside = usual.as_deref().filter(|_| cfg!(windows)).map(unpacked).unwrap_or_default();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        // A relative entry would run whatever sits in the current folder.
-        .filter(|dir| dir.is_absolute())
-        .chain(usual)
+    // Hush's own place first. Other users of this computer may be able to write to a folder on PATH.
+    usual
+        .into_iter()
         .chain(inside)
+        // A relative entry would run whatever sits in the current folder.
+        .chain(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))
         .map(|dir| dir.join(PROGRAM))
         .find(|p| p.is_file())
 }

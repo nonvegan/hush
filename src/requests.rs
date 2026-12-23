@@ -64,7 +64,11 @@ impl Requests {
 fn name(url: &str) -> String {
     let url = url.split(['?', '#']).next().unwrap_or_default();
     let Some(path) = url.strip_prefix("https://api.spotify.com/v1/") else {
-        let kinds = [("https://accounts.spotify.com/", "sign-in"), ("https://lrclib.net/", "lyrics")];
+        let kinds = [
+            ("https://accounts.spotify.com/", "sign-in"),
+            ("https://open.spotify.com/", "playlist name"),
+            ("https://lrclib.net/", "lyrics"),
+        ];
         return kinds.iter().find(|(start, _)| url.starts_with(start)).map_or("cover art", |(_, kind)| kind).into();
     };
     let known = |part: &str| part.len() < 16 && part.bytes().all(|b| b.is_ascii_lowercase());
@@ -83,6 +87,7 @@ mod tests {
             ("https://api.spotify.com/v1/me/library/contains?uris=spotify%3Atrack%3Aabc", "me/library/contains"),
             ("https://accounts.spotify.com/api/token", "sign-in"),
             ("https://i.scdn.co/image/ab67616d0000b273", "cover art"),
+            ("https://open.spotify.com/oembed?url=spotify%3Aplaylist%3Aabc", "playlist name"),
             ("https://lrclib.net/api/get?track_name=secret", "lyrics"),
         ] {
             assert_eq!(name(url), expected);

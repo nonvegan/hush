@@ -1,5 +1,6 @@
 //! Icons drawn as shapes, so they stay sharp at any scale and need no font or image file.
 
+use eframe::egui::epaint::RectShape;
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,16 +21,50 @@ pub enum Icon {
     Settings,
     Back,
     Forward,
-    Home,
-    Library,
+    Unfold,
+    Fold,
     Album,
     Heart,
-    Panel,
+    Queue,
+    Speaker,
     More,
     Close,
     Clock,
     Bars,
     Lyrics,
+    /// A small window in the corner of a large one.
+    Mini,
+    Large,
+}
+
+/// The waves of the logo, `size` wide.
+pub fn mark(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let k = size / 100.0;
+    let pen = Stroke::new(crate::icon::THICK * k, color);
+    for wave in crate::icon::WAVES {
+        let points: Vec<Pos2> = crate::icon::points(wave).map(|[x, y]| center + vec2(x, y) * k).to_vec();
+        for end in [points[0], points[points.len() - 1]] {
+            // A little smaller, because the soft edges of both add up.
+            painter.circle_filled(end, pen.width / 2.0 - 0.35 / painter.pixels_per_point(), color);
+        }
+        painter.add(Shape::line(points, pen));
+    }
+}
+
+/// Three bars that stand on one line. `heights` are in sixteenths of the size.
+pub fn bars(painter: &Painter, center: Pos2, size: f32, color: Color32, heights: [f32; 3]) {
+    let pixel = 1.0 / painter.pixels_per_point();
+    let k = size / 16.0;
+    // Whole pixels, so that all three are as wide and as far apart. Only the tops move in between.
+    let whole = |points: f32| (points / pixel).round().max(1.0) * pixel;
+    let width = whole(2.5 * k);
+    let step = width + whole(1.75 * k);
+    let left = whole(center.x - step - width / 2.0);
+    let foot = whole(center.y + 5.0 * k);
+    for (x, height) in [0.0, step, 2.0 * step].into_iter().zip(heights) {
+        let rect = Rect::from_min_max(pos2(left + x, foot - height * k), pos2(left + x + width, foot));
+        painter.add(RectShape::filled(rect, k, color).with_round_to_pixels(false));
+    }
 }
 
 /// Draws into a 16 × 16 box around `center`, scaled by `size / 16`.
@@ -123,16 +158,8 @@ pub fn draw(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color
         }
         Icon::Back => line(&[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)]),
         Icon::Forward => line(&[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)]),
-        Icon::Home => {
-            line(&[(2.0, 7.4), (8.0, 2.2), (14.0, 7.4)]);
-            line(&[(3.6, 6.4), (3.6, 13.8), (12.4, 13.8), (12.4, 6.4)]);
-            line(&[(8.0, 13.8), (8.0, 9.8)]);
-        }
-        Icon::Library => {
-            line(&[(2.5, 2.5), (2.5, 13.5)]);
-            line(&[(6.5, 2.5), (6.5, 13.5)]);
-            line(&[(10.0, 3.0), (13.8, 13.3)]);
-        }
+        Icon::Unfold => line(&[(3.0, 5.5), (8.0, 10.5), (13.0, 5.5)]),
+        Icon::Fold => line(&[(3.0, 10.5), (8.0, 5.5), (13.0, 10.5)]),
         Icon::Album => {
             painter.circle_stroke(center, 6.5 * k, pen);
             painter.circle_filled(center, 1.8 * k, color);
@@ -151,9 +178,15 @@ pub fn draw(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color
             let outline = outline.map(|(x, y)| at(x, y)).to_vec();
             painter.add(Shape::convex_polygon(outline, color, Stroke::NONE));
         }
-        Icon::Panel => {
-            painter.rect_stroke(area(1.5, 2.5, 13.0, 11.0), 1.5 * k, pen, StrokeKind::Middle);
-            line(&[(9.8, 2.5), (9.8, 13.5)]);
+        Icon::Queue => {
+            line(&[(2.0, 4.0), (14.0, 4.0)]);
+            line(&[(2.0, 8.0), (14.0, 8.0)]);
+            line(&[(2.0, 12.0), (9.0, 12.0)]);
+        }
+        Icon::Speaker => {
+            painter.rect_stroke(area(3.5, 1.5, 9.0, 13.0), 1.5 * k, pen, StrokeKind::Middle);
+            painter.circle_stroke(at(8.0, 9.7), 2.0 * k, pen);
+            painter.circle_filled(at(8.0, 4.7), 1.0 * k, color);
         }
         Icon::More => {
             for x in [3.0, 8.0, 13.0] {
@@ -172,11 +205,16 @@ pub fn draw(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color
             painter.circle_stroke(at(10.8, 5.2), 3.2 * k, pen);
             line(&[(7.9, 5.9), (2.2, 12.4), (3.6, 13.8), (10.1, 8.1)]);
         }
-        Icon::Bars => {
-            let base = pos2(0.0, 13.0);
-            for (x, h) in [(2.5, 6.0), (6.75, 10.0), (11.0, 4.0)] {
-                bar(x, base.y - h, 2.5, h);
-            }
+        Icon::Mini => {
+            painter.rect_stroke(area(1.5, 3.0, 13.0, 10.0), 1.5 * k, pen, StrokeKind::Middle);
+            painter.rect_filled(area(8.0, 7.6, 4.8, 3.6), 0.6 * k, color);
         }
+        Icon::Large => {
+            line(&[(9.2, 2.5), (13.5, 2.5), (13.5, 6.8)]);
+            line(&[(13.5, 2.5), (9.0, 7.0)]);
+            line(&[(6.8, 13.5), (2.5, 13.5), (2.5, 9.2)]);
+            line(&[(2.5, 13.5), (7.0, 9.0)]);
+        }
+        Icon::Bars => bars(painter, center, size, color, [6.0, 10.0, 4.0]),
     }
 }

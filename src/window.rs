@@ -7,7 +7,7 @@ use crate::instance::{Ask, Instance};
 use crate::net::Net;
 use crate::secret::Vault;
 use crate::tray::Tray;
-use crate::ui::{App, Do};
+use crate::ui::{App, Do, mini};
 use eframe::{EframeWinitApplication, UserEvent, egui};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -74,9 +74,14 @@ struct Window {
     shared: Rc<Shared>,
     bell: Bell,
     timing: Option<Instant>,
+    /// What the system calls the window.
+    title: String,
     /// The theme that the title bar has.
     #[cfg(windows)]
     dark: Option<bool>,
+    /// Whether it is the small window, which Windows doesn't round by itself.
+    #[cfg(windows)]
+    round: bool,
 }
 
 /// Whether the taskbar is dark. Windows has a setting for it apart from the one for programs.
@@ -115,6 +120,18 @@ impl Window {
         window.set_border_color(Some(line));
         window.set_window_icon(picture(window, 16.0, dark));
     }
+
+    /// Windows 10 has no round corners and ignores this.
+    fn corners(&mut self) {
+        use winit::platform::windows::{CornerPreference, WindowExtWindows};
+        let round = self.app.mini.on;
+        if std::mem::replace(&mut self.round, round) == round {
+            return;
+        }
+        if let Some(window) = &*self.shared.window.borrow() {
+            window.set_corner_preference(if round { CornerPreference::Round } else { CornerPreference::Default });
+        }
+    }
 }
 
 impl Drop for Window {
@@ -137,6 +154,13 @@ impl eframe::App for Window {
                 Signal::Open | Signal::Quit | Signal::Taskbar(_) => {}
             }
         }
+        let title = self.app.window_title();
+        if title != self.title {
+            if let Some(window) = &*self.shared.window.borrow() {
+                window.set_title(&title);
+            }
+            self.title = title;
+        }
         self.shared.stays.set(self.shared.icon.get() && !self.app.config.quit_on_close);
         if self.shared.hidden.get() && self.app.asks_for_device() {
             // Nothing to play on. Only the window can ask where.
@@ -148,6 +172,8 @@ impl eframe::App for Window {
         #[cfg(windows)]
         self.caption(ui.visuals().dark_mode);
         self.app.ui(ui);
+        #[cfg(windows)]
+        self.corners();
         if std::mem::take(&mut self.app.quit) {
             self.bell.ring(Signal::Quit);
         }
@@ -301,8 +327,8 @@ pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result
             .with_title("Hush")
             .with_app_id("hush")
             .with_icon(icon)
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([620.0, 420.0]),
+            .with_inner_size(mini::START)
+            .with_min_inner_size(mini::SMALLEST),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -353,8 +379,11 @@ pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result
             shared: ours,
             bell: ring,
             timing: start.timing,
+            title: String::new(),
             #[cfg(windows)]
             dark: None,
+            #[cfg(windows)]
+            round: false,
         }))
     });
     let inner = eframe::create_native("hush", options, create, &event_loop);
