@@ -1,0 +1,364 @@
+//! Opens the window, connects it to the app, and hides it when only the icon should stay.
+
+use crate::config::Paths;
+use crate::engine::Engine;
+use crate::icon;
+use crate::instance::{Ask, Instance};
+use crate::net::Net;
+use crate::secret::Vault;
+use crate::tray::Tray;
+use crate::ui::{App, Do};
+use eframe::{EframeWinitApplication, UserEvent, egui};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::window::WindowId;
+
+#[derive(Default)]
+pub struct Start {
+    pub instance: Option<Instance>,
+    /// Only the icon at first, if there can be one.
+    pub background: bool,
+    /// Prints how long the first frame took.
+    pub timing: Option<Instant>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Signal {
+    Open,
+    Quit,
+    /// Asks Spotify what is playing.
+    Glance,
+    /// The window was hidden and is about to be drawn again.
+    Back,
+    Do(Do),
+    /// The taskbar became dark, or light.
+    Taskbar(bool),
+}
+
+/// Reaches the window from anywhere, also while it is hidden.
+#[derive(Clone)]
+pub(crate) struct Bell {
+    tx: Sender<Signal>,
+    ctx: Arc<OnceLock<egui::Context>>,
+}
+
+impl Bell {
+    pub fn ring(&self, signal: Signal) {
+        let _ = self.tx.send(signal);
+        if let Some(ctx) = self.ctx.get() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// What the app and the event loop around it have to know of each other.
+#[derive(Default)]
+struct Shared {
+    window: RefCell<Option<Arc<winit::window::Window>>>,
+    hidden: Cell<bool>,
+    /// Whether closing the window leaves the icon.
+    stays: Cell<bool>,
+    icon: Cell<bool>,
+    ended: Cell<bool>,
+    for_app: RefCell<Vec<Signal>>,
+}
+
+struct Window {
+    app: App,
+    shared: Rc<Shared>,
+    bell: Bell,
+    timing: Option<Instant>,
+    /// The theme that the title bar has.
+    #[cfg(windows)]
+    dark: Option<bool>,
+}
+
+/// Whether the taskbar is dark. Windows has a setting for it apart from the one for programs.
+fn dark_taskbar() -> bool {
+    #[cfg(windows)]
+    if let Ok(key) =
+        windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+    {
+        return key.get_u32("SystemUsesLightTheme") != Ok(1);
+    }
+    true
+}
+
+/// The icon at the size that Windows wants for `points` on this screen.
+#[cfg(windows)]
+fn picture(window: &winit::window::Window, points: f64, dark: bool) -> Option<winit::window::Icon> {
+    let size = (points * window.scale_factor()).round() as u32;
+    winit::window::Icon::from_rgba(icon::rgba(size, dark), size, size).ok()
+}
+
+#[cfg(windows)]
+impl Window {
+    /// Gives the title bar the colour of the top of the window, which Windows 10 ignores, and
+    /// the icon that goes with it.
+    fn caption(&mut self, dark: bool) {
+        use winit::platform::windows::{Color, WindowExtWindows};
+        if self.dark.replace(dark) == Some(dark) {
+            return;
+        }
+        let window = self.shared.window.borrow();
+        let Some(window) = window.as_ref() else { return };
+        let p = if dark { crate::theme::DARK } else { crate::theme::LIGHT };
+        let [side, text, line] = [p.side, p.text, p.line].map(|c| Color::from_rgb(c.r(), c.g(), c.b()));
+        window.set_title_background_color(Some(side));
+        window.set_title_text_color(text);
+        window.set_border_color(Some(line));
+        window.set_window_icon(picture(window, 16.0, dark));
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // The window only goes away when nobody holds it any more.
+        self.shared.window.take();
+        self.shared.ended.set(true);
+    }
+}
+
+impl eframe::App for Window {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        // First, so that "Play or pause" in the menu knows what was found out when it opened.
+        self.app.receive(ctx);
+        for signal in self.shared.for_app.take() {
+            match signal {
+                Signal::Do(what) => self.app.act(what),
+                Signal::Glance => self.app.glance(),
+                Signal::Back => self.app.back(),
+                Signal::Open | Signal::Quit | Signal::Taskbar(_) => {}
+            }
+        }
+        self.shared.stays.set(self.shared.icon.get() && !self.app.config.quit_on_close);
+        if self.shared.hidden.get() && self.app.asks_for_device() {
+            // Nothing to play on. Only the window can ask where.
+            self.bell.ring(Signal::Open);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        self.caption(ui.visuals().dark_mode);
+        self.app.ui(ui);
+        if std::mem::take(&mut self.app.quit) {
+            self.bell.ring(Signal::Quit);
+        }
+        if let Some(started) = self.timing.take() {
+            eprintln!("first frame after {} ms", started.elapsed().as_millis());
+        }
+    }
+}
+
+/// Stands between the system and eframe. While only the icon is there, eframe is told that
+/// something covers the window. It then draws nothing, and the app still hears its messages.
+struct Host<'a> {
+    inner: EframeWinitApplication<'a>,
+    shared: Rc<Shared>,
+    bell: Bell,
+    signals: Receiver<Signal>,
+    tray: Option<Tray>,
+    background: bool,
+}
+
+impl Host<'_> {
+    fn window(&self) -> Option<Arc<winit::window::Window>> {
+        self.shared.window.borrow().clone()
+    }
+
+    fn hide(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(window) = self.window() else { return };
+        window.set_visible(false);
+        self.shared.hidden.set(true);
+        self.inner.window_event(event_loop, window.id(), WindowEvent::Occluded(true));
+    }
+
+    fn open(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(window) = self.window() else { return };
+        let minimized = window.is_minimized() != Some(false);
+        if self.shared.hidden.replace(false) {
+            if minimized {
+                // Its first time. The other way round it would show up, vanish and show up again.
+                window.set_visible(true);
+                window.set_minimized(false);
+            }
+            self.shared.for_app.borrow_mut().push(Signal::Back);
+            // Draws first, so that the window doesn't appear empty.
+            self.inner.window_event(event_loop, window.id(), WindowEvent::Occluded(false));
+            window.set_visible(true);
+        } else if minimized {
+            window.set_minimized(false);
+        }
+        window.focus_window();
+    }
+
+    /// Gives the icons on the taskbar the background of its theme.
+    fn paint(&self, dark: bool) {
+        if let Some(tray) = &self.tray {
+            tray.paint(dark);
+        }
+        #[cfg(windows)]
+        if let Some(window) = self.window() {
+            use winit::platform::windows::WindowExtWindows;
+            window.set_taskbar_icon(picture(&window, 32.0, dark));
+        }
+    }
+
+    /// Carries out what came in since the last event.
+    fn settle(&mut self, event_loop: &ActiveEventLoop) {
+        if self.shared.ended.get() {
+            // eframe waits for one more event, and a hidden window may never get one.
+            return event_loop.exit();
+        }
+        while let Ok(signal) = self.signals.try_recv() {
+            match signal {
+                Signal::Open => self.open(event_loop),
+                Signal::Quit => {
+                    if let Some(window) = self.window() {
+                        self.inner.window_event(event_loop, window.id(), WindowEvent::CloseRequested);
+                    }
+                }
+                Signal::Taskbar(dark) => self.paint(dark),
+                other => self.shared.for_app.borrow_mut().push(other),
+            }
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for Host<'_> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.tray.is_none() {
+            self.tray = Tray::new(&self.bell, dark_taskbar());
+            self.shared.icon.set(self.tray.is_some());
+        }
+        let hidden = std::mem::take(&mut self.background) && self.tray.is_some();
+        self.shared.hidden.set(hidden);
+        self.inner.resumed(event_loop);
+        if hidden {
+            self.hide(event_loop);
+        }
+        self.paint(dark_taskbar());
+        self.settle(event_loop);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested if self.shared.stays.get() => self.hide(event_loop),
+            // The system's own idea of it doesn't count while only the icon is there.
+            WindowEvent::Occluded(_) if self.shared.hidden.get() => {}
+            event => self.inner.window_event(event_loop, id, event),
+        }
+        self.settle(event_loop);
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.inner.new_events(event_loop, cause);
+        self.settle(event_loop);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.inner.user_event(event_loop, event);
+        self.settle(event_loop);
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+        self.inner.device_event(event_loop, id, event);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.about_to_wait(event_loop);
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.suspended(event_loop);
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.exiting(event_loop);
+    }
+
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.memory_warning(event_loop);
+    }
+}
+
+pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result {
+    // On Windows the icons depend on the theme, and eframe would put its own over them.
+    let icon = if cfg!(windows) {
+        egui::IconData::default()
+    } else {
+        egui::IconData { rgba: icon::rgba(64, true), width: 64, height: 64 }
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Hush")
+            .with_app_id("hush")
+            .with_icon(icon)
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([620.0, 420.0]),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    let (tx, signals) = mpsc::channel();
+    let bell = Bell { tx, ctx: Arc::default() };
+    if let Some(instance) = start.instance {
+        let bell = bell.clone();
+        instance.serve(move |ask| {
+            bell.ring(match ask {
+                Ask::Open => Signal::Open,
+                Ask::Quit => Signal::Quit,
+            });
+        });
+    }
+    #[cfg(windows)]
+    {
+        // Windows only tells windows about it, and winit doesn't pass it on.
+        let bell = bell.clone();
+        std::thread::spawn(move || {
+            let mut last = dark_taskbar();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let dark = dark_taskbar();
+                if dark != last {
+                    last = dark;
+                    bell.ring(Signal::Taskbar(dark));
+                }
+            }
+        });
+    }
+    let shared = Rc::new(Shared::default());
+    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    let (ours, ring) = (shared.clone(), bell.clone());
+    let create: eframe::AppCreator<'_> = Box::new(move |cc| {
+        let window = cc.winit_window().cloned();
+        if let Some(window) = window.as_ref().filter(|_| ours.hidden.get()) {
+            // eframe shows a new window with its first frame. It draws none for a minimized one.
+            window.set_minimized(true);
+        }
+        *ours.window.borrow_mut() = window;
+        let _ = ring.ctx.set(cc.egui_ctx.clone());
+        let ctx = cc.egui_ctx.clone();
+        let engine = Engine::new(net, vault, paths.clone(), move || ctx.request_repaint());
+        let app = App::new(engine, paths);
+        app.setup(&cc.egui_ctx);
+        Ok(Box::new(Window {
+            app,
+            shared: ours,
+            bell: ring,
+            timing: start.timing,
+            #[cfg(windows)]
+            dark: None,
+        }))
+    });
+    let inner = eframe::create_native("hush", options, create, &event_loop);
+    let mut host = Host { inner, shared, bell, signals, tray: None, background: start.background };
+    event_loop.run_app(&mut host)?;
+    Ok(())
+}

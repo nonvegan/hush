@@ -1,0 +1,696 @@
+//! The main area: a header and one long list. Only the rows on screen exist.
+
+use super::bar::{album_page, artist_page};
+use super::cards;
+use super::widgets::{self, Art, Button};
+use super::{Act, App, Do, List, Page};
+use crate::api::{Source, Tab};
+use crate::engine::Playing;
+use crate::icons::{self, Icon};
+use crate::model::{Item, Kind, Shelf, Text, Track, link};
+use crate::theme::{self, Palette};
+use eframe::egui::{
+    self, Align2, CentralPanel, FontId, Frame, Id, Key, Popup, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
+};
+use std::time::{Duration, Instant};
+
+/// A song with its cover, and one inside an album, where the cover is at the top already.
+pub(super) const SONG: f32 = 52.0;
+const PLAIN: f32 = 42.0;
+pub(super) const EDGE: f32 = 20.0;
+/// The names of the columns.
+const TITLES: f32 = 34.0;
+/// What stays of the header once it has scrolled away.
+const STRIP: f32 = 56.0;
+/// The header in a small window, with the buttons beside the name.
+const COMPACT: f32 = 24.0 + 84.0 + 16.0;
+
+impl App {
+    pub(crate) fn main(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let p = theme::palette(ui);
+        self.columns = 1;
+        CentralPanel::no_frame().frame(Frame::NONE.fill(p.back)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            match self.view().page.clone() {
+                Page::Home => self.home(ui, acts, p),
+                Page::Settings => self.settings(ui, acts, p),
+                Page::Lyrics => self.lyrics(ui, acts, p),
+                Page::Search => {
+                    self.tabs(ui, p);
+                    match self.source() {
+                        Some(Source::Search(query, _)) if self.tab.is_none() => self.everything(ui, &query, acts, p),
+                        Some(source) => self.list(ui, &source, None, false, acts, p),
+                        None if self.query.trim().is_empty() => {
+                            note(ui, "Find songs, albums, artists and playlists.", p);
+                        }
+                        None => {
+                            let source = Source::Search(self.query.trim().into(), self.tab.unwrap_or(Tab::Songs));
+                            if let Some(list) = self.lists.get(&source) {
+                                waiting(ui, list.since, LOADING, p);
+                            }
+                        }
+                    }
+                }
+                Page::List(source, shelf) => self.list(ui, &source, shelf.as_ref(), true, acts, p),
+            }
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, p: Palette) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+        let mut x = rect.left() + EDGE + 4.0;
+        for tab in std::iter::once(None).chain(Tab::ALL.map(Some)) {
+            let label = tab.map_or("All", Tab::label);
+            let at = pos2(x, rect.center().y);
+            let pill = widgets::pill(ui, Id::unique(("tab", label)), at, label, self.tab == tab, p);
+            if pill.clicked() {
+                self.choose_tab(tab);
+            }
+            x = pill.rect.right() + 8.0;
+        }
+    }
+
+    fn list(
+        &mut self,
+        ui: &mut Ui,
+        source: &Source,
+        shelf: Option<&Shelf>,
+        with_header: bool,
+        acts: &mut Vec<Act>,
+        p: Palette,
+    ) {
+        self.want(source, 0..1);
+        let selected = self.view().selected;
+        let reveal = std::mem::take(&mut self.reveal);
+        let Some(list) = self.lists.get(source) else { return };
+        let mut art = Art { covers: &mut self.covers, engine: &self.engine, p };
+        let head = Header::new(source, shelf, list, &self.now);
+        let width = ui.available_width();
+        let head_height = if with_header { head.height(ui.available_size()) } else { 0.0 };
+
+        if list.failed.is_some() || list.total.is_none_or(|n| n == 0) {
+            if with_header {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, head_height), Sense::hover());
+                head.draw(ui, rect, &mut art, acts);
+            }
+            if let Some(error) = &list.failed {
+                if trouble(ui, &error.to_string(), error.pause(0).is_some(), p) {
+                    self.lists.remove(source);
+                }
+            } else if list.total.is_none() {
+                waiting(ui, list.since, LOADING, p);
+            } else {
+                let words = match source {
+                    Source::Queue => "Nothing is queued.",
+                    Source::Search(..) => "Nothing found.",
+                    _ => "Nothing here yet.",
+                };
+                note(ui, words, p);
+            }
+            return;
+        }
+
+        let shelves = matches!(source, Source::Albums | Source::Artist(_))
+            || matches!(source, Source::Search(_, tab) if *tab != Tab::Songs);
+        let show = Show::fitting(width, source);
+        let (columns, card, height) = match shelves {
+            true => cards::grid(width),
+            false => (1, 0.0, if show.cover { SONG } else { PLAIN }),
+        };
+        let titles = if shelves { 0.0 } else { TITLES };
+        let count = list.slots.len();
+        let rows = count.div_ceil(columns);
+        let current = self.now.track.as_ref().map(|t| &t.uri);
+        let mut seen = 0..1;
+        ScrollArea::vertical().id_salt(source).auto_shrink(false).show_viewport(ui, |ui, view| {
+            let above = head_height + titles;
+            ui.set_height(above + rows as f32 * height + 20.0);
+            let area = ui.max_rect();
+            let clip = ui.clip_rect();
+            // The titles stay in sight, below a strip with the name once the header is gone.
+            let gone = with_header && view.min.y > head_height - STRIP;
+            let strip = if gone { STRIP } else { 0.0 };
+            let line = (area.top() + head_height).max(clip.top() + strip);
+
+            if let (true, Some(selected)) = (reveal, selected) {
+                let y = area.top() + above + (selected / columns) as f32 * height;
+                // Counts what covers the top of the list.
+                let y = y - if selected < columns {
+                    above
+                } else {
+                    strip.max(STRIP * f32::from(u8::from(with_header))) + titles
+                };
+                let end = area.top() + above + (selected / columns + 1) as f32 * height + 4.0;
+                ui.scroll_to_rect(Rect::from_x_y_ranges(area.x_range(), y..=end), None);
+            }
+
+            let row_at = |y: f32| ((y - above) / height).max(0.0);
+            let first = row_at(view.min.y).floor() as usize;
+            let last = (row_at(view.max.y).ceil() as usize).min(rows);
+            seen = first * columns..(last * columns).clamp(first * columns, count);
+
+            let mut body = ui.new_child(UiBuilder::new().max_rect(area));
+            body.set_clip_rect(clip.with_min_y(clip.top().max(line + titles)));
+            for index in seen.clone() {
+                let y = area.top() + above + (index / columns) as f32 * height;
+                let id = Id::unique(("row", index));
+                let chosen = selected == Some(index);
+                if shelves {
+                    let rect = cards::place(area, index % columns, y + 8.0, card);
+                    match &list.slots[index] {
+                        Some(Item::Shelf(shelf)) => {
+                            if cards::card(&body, rect, id, shelf, chosen, &self.now, &mut art, acts) {
+                                acts.push(Act::Select(index));
+                                acts.push(Act::Play(source.clone(), index));
+                            }
+                        }
+                        _ => {
+                            let square = Rect::from_min_size(rect.min, vec2(card, card));
+                            body.painter().rect_filled(square, 6.0, p.hover);
+                        }
+                    }
+                    continue;
+                }
+                let rect =
+                    Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), height)).shrink2(vec2(8.0, 0.0));
+                match &list.slots[index] {
+                    Some(Item::Track(track)) => {
+                        let row = Row {
+                            source,
+                            index,
+                            chosen,
+                            current: current == Some(&track.uri),
+                            playing: self.now.playing,
+                            saved: self.saved.get(&track.uri).copied(),
+                            // On an album by one artist the name is already at the top.
+                            solo: matches!(shelf, Some(s) if s.kind == Kind::Album && s.by == track.artists),
+                            enter: false,
+                            show,
+                        };
+                        song(&body, rect, id, track, &row, &mut art, acts);
+                    }
+                    _ => {
+                        // A quiet stand-in while the row is on its way.
+                        let at = Columns::of(rect, show);
+                        if show.cover {
+                            body.painter().rect_filled(at.cover, 4.0, p.hover);
+                        }
+                        let bar = pos2(at.title, rect.center().y - 4.0);
+                        let bar = Rect::from_min_size(bar, vec2(90.0 + (index * 37 % 110) as f32, 8.0));
+                        body.painter().rect_filled(bar, 4.0, p.hover);
+                    }
+                }
+            }
+
+            if with_header && view.min.y < head_height {
+                let rect = Rect::from_min_size(area.min, vec2(area.width(), head_height));
+                head.draw(ui, rect, &mut art, acts);
+            }
+            if gone {
+                let rect = Rect::from_min_size(pos2(area.left(), clip.top()), vec2(area.width(), STRIP));
+                ui.painter().rect_filled(rect, 0.0, p.back);
+                head.strip(ui, rect, acts, p);
+            }
+            if !shelves {
+                let rect = Rect::from_min_size(pos2(area.left(), line), vec2(area.width(), titles));
+                ui.painter().rect_filled(rect, 0.0, p.back);
+                column_titles(ui, rect.shrink2(vec2(8.0, 0.0)), show, p);
+            } else if gone {
+                ui.painter().hline(area.x_range(), line, Stroke::new(1.0, p.line));
+            }
+        });
+        self.columns = columns;
+        // Ask a little ahead of the scroll position.
+        self.want(source, seen.start.saturating_sub(10)..seen.end + 25);
+    }
+}
+
+/// What the top of a list says and offers.
+struct Header<'a> {
+    source: &'a Source,
+    shelf: Option<&'a Shelf>,
+    name: Text,
+    kind: &'static str,
+    detail: String,
+    /// Can be started as a whole.
+    starts: bool,
+    /// Has songs that can be shuffled.
+    songs: bool,
+    /// Plays right now, or is paused.
+    plays: bool,
+    paused: bool,
+}
+
+impl<'a> Header<'a> {
+    fn new(source: &'a Source, shelf: Option<&'a Shelf>, list: &List, now: &Playing) -> Self {
+        let total = list.total.or(shelf.and_then(|s| s.count));
+        let unit = match source {
+            Source::Albums => "album",
+            Source::Artist(_) => "release",
+            _ => "song",
+        };
+        let mut parts = Vec::new();
+        if let Some(shelf) = shelf.filter(|s| s.kind != Kind::Artist && !s.detail.is_empty()) {
+            parts.push(shelf.detail.to_string());
+        }
+        if let Some(total) = total.filter(|_| *source != Source::Queue) {
+            parts.push(count(total, unit));
+        }
+        // Known only once every song is here.
+        if matches!(source, Source::Album(_) | Source::Playlist(_)) && list.slots.len() <= 500 {
+            let ms = list.slots.iter().try_fold(0, |sum, slot| match slot {
+                Some(Item::Track(t)) => Some(sum + t.ms),
+                _ => None,
+            });
+            parts.extend(ms.filter(|ms| *ms > 0).map(theme::span));
+        }
+        let uri = shelf.map(Shelf::uri).or_else(|| source.context());
+        let here = uri.is_some_and(|uri| now.context.as_deref() == Some(&*uri));
+        Self {
+            source,
+            shelf,
+            name: match (source, shelf) {
+                (Source::Liked, _) => "Liked Songs".into(),
+                (Source::Albums, _) => "Albums".into(),
+                (Source::Queue, _) => "Next up".into(),
+                (_, Some(shelf)) => shelf.name.clone(),
+                _ => "".into(),
+            },
+            kind: match source {
+                Source::Album(_) => "Album",
+                Source::Artist(_) => "Artist",
+                Source::Playlist(_) | Source::Liked => "Playlist",
+                _ => "",
+            },
+            detail: parts.join(" · "),
+            starts: total != Some(0) && !matches!(source, Source::Albums | Source::Queue),
+            songs: matches!(source, Source::Liked | Source::Playlist(_) | Source::Album(_)),
+            plays: here && now.playing,
+            paused: here && !now.playing,
+        }
+    }
+
+    /// Albums and the queue are places, not something with a cover of its own.
+    fn plain(&self) -> bool {
+        self.kind.is_empty()
+    }
+
+    fn height(&self, room: egui::Vec2) -> f32 {
+        match self.plain() {
+            true => 74.0,
+            // In a small window the songs matter more than the cover.
+            false if room.x < 560.0 || room.y < 480.0 => COMPACT,
+            false => 24.0 + 148.0 + 76.0,
+        }
+    }
+
+    fn play(&self) -> Act {
+        if self.plays || self.paused {
+            Act::Do(Do::Toggle)
+        } else {
+            Act::PlayAll(self.source.clone(), self.shelf.cloned())
+        }
+    }
+
+    fn play_look(&self) -> (Icon, &'static str) {
+        if self.plays { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") }
+    }
+
+    fn draw(&self, ui: &Ui, rect: Rect, art: &mut Art<'_>, acts: &mut Vec<Act>) {
+        let p = art.p;
+        let left = rect.left() + EDGE + 4.0;
+        if self.plain() {
+            let y = rect.top() + 36.0;
+            let name = widgets::text(ui, pos2(left, y), &self.name, 26.0, 750.0, p.text, rect.width() - 240.0);
+            widgets::text(ui, pos2(name.right() + 14.0, y + 4.0), &self.detail, 13.0, 400.0, p.dim, 180.0);
+            return;
+        }
+        let compact = rect.height() <= COMPACT;
+        let side = if compact { 84.0 } else { rect.height() - 24.0 - 76.0 };
+        let square = Rect::from_min_size(pos2(left, rect.top() + 24.0), vec2(side, side));
+        if *self.source == Source::Liked {
+            ui.painter().rect_filled(square, 6.0, p.chosen);
+            icons::draw(ui.painter(), Icon::Heart, square.center(), side * 0.36, p.text, p.chosen);
+        } else {
+            let cover = self.shelf.and_then(|s| s.cover.as_ref());
+            art.draw(ui, square, cover, matches!(self.source, Source::Artist(_)));
+        }
+        let x = square.right() + 24.0;
+        let room = rect.right() - x - EDGE - if compact { 140.0 } else { 0.0 };
+        // Long names get smaller letters before they get cut off.
+        let size = [40.0, 32.0, 26.0].into_iter().find(|size| {
+            let wide = ui.painter().layout_job(theme::line(&self.name, *size, 780.0, p.text, f32::INFINITY));
+            *size < side * 0.32 && wide.size().x <= room
+        });
+        let size = size.unwrap_or(24.0);
+        let bottom = square.bottom() - 12.0;
+        let name = bottom - 18.0 - size * 0.72;
+        widgets::text(ui, pos2(x, name - size * 0.72 - 12.0), self.kind, 12.5, 500.0, p.dim, room);
+        widgets::text(ui, pos2(x, name), &self.name, size, 780.0, p.text, room);
+        let at = pos2(x, bottom);
+        match self.shelf.and_then(|s| s.by.first()) {
+            Some(artist) => {
+                let id = Id::unique("header-by");
+                if widgets::link(ui, id, at, &self.detail, 13.0, 400.0, p.dim, room).clicked() {
+                    acts.push(Act::Open(artist_page(artist)));
+                }
+            }
+            None => drop(widgets::text(ui, at, &self.detail, 13.0, 400.0, p.dim, room)),
+        }
+
+        // From the left below the cover, or from the right beside it.
+        let (y, mut x, size, steps) = match compact {
+            true => (square.center().y, rect.right() - EDGE - 24.0, 40.0, [-44.0, -38.0]),
+            false => (square.bottom() + 40.0, left + 23.0, 46.0, [50.0, 42.0]),
+        };
+        if self.starts {
+            let (icon, label) = self.play_look();
+            if widgets::round(ui, Id::unique("play-all"), pos2(x, y), size, icon, label, p).clicked() {
+                acts.push(self.play());
+            }
+            x += steps[0];
+        }
+        if self.starts && self.songs {
+            let button = Button { icon: Icon::Shuffle, size: 19.0, label: "Shuffle play", on: false };
+            if widgets::button(ui, Id::unique("shuffle-all"), pos2(x, y), &button, p, p.back).clicked() {
+                acts.push(Act::Shuffled(self.source.clone()));
+            }
+            x += steps[1];
+        }
+        if let Some(url) = self.shelf.and_then(|s| link(&s.uri())) {
+            let button = Button { icon: Icon::More, size: 17.0, label: "More", on: false };
+            let more = widgets::button(ui, Id::unique("header-more"), pos2(x, y), &button, p, p.back);
+            Popup::menu(&more).show(|ui| {
+                ui.spacing_mut().button_padding = widgets::MENU_PADDING;
+                ui.set_min_width(170.0);
+                if ui.button("Copy link").clicked() {
+                    acts.push(Act::Copy(url.clone()));
+                }
+                if ui.button("Open in Spotify").clicked() {
+                    acts.push(Act::Link(url));
+                }
+            });
+        }
+    }
+
+    /// The header in one line.
+    fn strip(&self, ui: &Ui, rect: Rect, acts: &mut Vec<Act>, p: Palette) {
+        let mut x = rect.left() + EDGE + 4.0;
+        let y = rect.center().y;
+        if self.starts {
+            let (icon, label) = self.play_look();
+            if widgets::round(ui, Id::unique("play-strip"), pos2(x + 18.0, y), 36.0, icon, label, p).clicked() {
+                acts.push(self.play());
+            }
+            x += 50.0;
+        }
+        widgets::text(ui, pos2(x, y), &self.name, 18.0, 700.0, p.text, rect.right() - x - EDGE);
+    }
+}
+
+/// Which columns there is room and reason for.
+#[derive(Clone, Copy)]
+pub(super) struct Show {
+    cover: bool,
+    album: bool,
+    added: bool,
+}
+
+impl Show {
+    pub(super) fn fitting(width: f32, source: &Source) -> Self {
+        let on_album = matches!(source, Source::Album(_));
+        Self {
+            cover: !on_album,
+            album: !on_album && width >= 600.0,
+            added: matches!(source, Source::Liked | Source::Playlist(_)) && width >= 780.0,
+        }
+    }
+}
+
+struct Columns {
+    number: f32,
+    cover: Rect,
+    title: f32,
+    album: f32,
+    added: f32,
+    /// Where the text columns end.
+    end: f32,
+    save: f32,
+    time: f32,
+}
+
+impl Columns {
+    fn of(row: Rect, show: Show) -> Self {
+        let number = row.left() + 26.0;
+        let cover = Rect::from_center_size(pos2(row.left() + 68.0, row.center().y), vec2(38.0, 38.0));
+        let title = if show.cover { cover.right() + 13.0 } else { row.left() + 52.0 };
+        let time = row.right() - 16.0;
+        let save = time - 62.0;
+        let end = save - 24.0;
+        let added = end - if show.added { 108.0 } else { 0.0 };
+        let album = if show.album { title + (added - title) * 0.56 } else { added };
+        Self { number, cover, title, album, added, end, save, time }
+    }
+}
+
+fn column_titles(ui: &Ui, rect: Rect, show: Show, p: Palette) {
+    let at = Columns::of(rect, show);
+    let y = rect.center().y - 1.0;
+    ui.painter().text(pos2(at.number, y), Align2::CENTER_CENTER, "#", FontId::proportional(12.5), p.dim);
+    let name = |x: f32, words: &str| {
+        widgets::text(ui, pos2(x, y), words, 12.5, 450.0, p.dim, 120.0);
+    };
+    name(if show.cover { at.cover.left() } else { at.title }, "Title");
+    if show.album {
+        name(at.album, "Album");
+    }
+    if show.added {
+        name(at.added, "Date added");
+    }
+    icons::draw(ui.painter(), Icon::Clock, pos2(at.time - 6.5, y), 13.0, p.dim, p.back);
+    ui.painter().hline(rect.shrink2(vec2(16.0, 0.0)).x_range(), rect.bottom() - 1.0, Stroke::new(1.0, p.line));
+}
+
+pub(super) struct Row<'a> {
+    pub source: &'a Source,
+    pub index: usize,
+    pub chosen: bool,
+    pub current: bool,
+    pub playing: bool,
+    pub saved: Option<bool>,
+    pub solo: bool,
+    /// Pressing Enter plays this one, although it isn't chosen.
+    pub enter: bool,
+    pub show: Show,
+}
+
+pub(super) fn song(ui: &Ui, rect: Rect, id: Id, track: &Track, row: &Row<'_>, art: &mut Art<'_>, acts: &mut Vec<Act>) {
+    let p = art.p;
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(Role::Button, track.playable, row.chosen, format!("{}, {}", track.name, track.by))
+    });
+    let over = response.contains_pointer();
+    if row.chosen || over || row.enter {
+        ui.painter().rect_filled(rect, 6.0, if row.chosen { p.chosen } else { p.hover });
+    }
+    widgets::focus(ui, &response, p);
+
+    let at = Columns::of(rect, row.show);
+    let y = rect.center().y;
+    let mark = pos2(at.number, y);
+    if over && track.playable {
+        let icon = if row.current && row.playing { Icon::Pause } else { Icon::Play };
+        icons::draw(ui.painter(), icon, mark, 13.0, p.text, p.back);
+    } else if row.current {
+        icons::draw(ui.painter(), if row.playing { Icon::Bars } else { Icon::Pause }, mark, 13.0, p.text, p.back);
+    } else {
+        let words = (row.index + 1).to_string();
+        ui.painter().text(mark, Align2::CENTER_CENTER, words, FontId::proportional(13.0), p.dim);
+    }
+    if row.show.cover {
+        art.draw(ui, at.cover, track.cover.as_ref(), false);
+    }
+
+    let room = at.album - at.title - 18.0;
+    let ink = if track.playable { p.text } else { p.faint };
+    let weight = if row.current { 720.0 } else { 520.0 };
+    let one_line = row.solo || track.by.is_empty();
+    let lift = if one_line { 0.0 } else { 9.0 };
+    let badge = if track.explicit { 20.0 } else { 0.0 };
+    let title_room = if one_line { room - badge } else { room };
+    let title = widgets::text(ui, pos2(at.title, y - lift), &track.name, 14.0, weight, ink, title_room);
+    let explicit = |x: f32, y: f32| {
+        let square = Rect::from_center_size(pos2(x, y), vec2(13.0, 13.0));
+        ui.painter().rect_stroke(square, 2.5, Stroke::new(1.0, p.faint), StrokeKind::Inside);
+        ui.painter().text(square.center(), Align2::CENTER_CENTER, "E", FontId::proportional(9.0), p.dim);
+    };
+    if one_line {
+        if track.explicit {
+            explicit(title.right() + 13.0, y);
+        }
+    } else {
+        if track.explicit {
+            explicit(at.title + 7.0, y + 10.0);
+        }
+        let by = pos2(at.title + badge, y + 10.0);
+        match track.artists.first() {
+            Some(artist) => {
+                if widgets::link(ui, id.with("by"), by, &track.by, 12.5, 400.0, p.dim, room - badge).clicked() {
+                    acts.push(Act::Open(artist_page(artist)));
+                }
+            }
+            None => drop(widgets::text(ui, by, &track.by, 12.5, 400.0, p.dim, room - badge)),
+        }
+    }
+    if let (Some(album), true) = (&track.album, row.show.album) {
+        let room = at.added - at.album - 18.0;
+        if widgets::link(ui, id.with("on"), pos2(at.album, y), &album.name, 13.0, 400.0, p.dim, room).clicked() {
+            acts.push(Act::Open(album_page(album, track.cover.clone(), &track.artists)));
+        }
+    }
+    if row.show.added {
+        widgets::text(ui, pos2(at.added, y), &track.added, 13.0, 400.0, p.dim, at.end - at.added);
+    }
+    // Everything in Liked Songs is saved, so there the mark would say nothing.
+    let saved = row.saved.unwrap_or(*row.source == Source::Liked);
+    let mut on_save = false;
+    if row.enter && !over {
+        ui.painter().text(pos2(at.save, y), Align2::CENTER_CENTER, "Enter", FontId::proportional(12.0), p.faint);
+    } else if track.playable && (over || saved && *row.source != Source::Liked) {
+        let save = widgets::save(ui, id.with("save"), pos2(at.save, y), 15.0, saved, p, p.back);
+        on_save = save.contains_pointer();
+        if save.clicked() {
+            acts.push(Act::Save(track.uri.clone(), !saved));
+        }
+    }
+    if track.ms > 0 {
+        let at = pos2(at.time, y);
+        ui.painter().text(at, Align2::RIGHT_CENTER, theme::clock(track.ms), FontId::proportional(13.0), p.dim);
+    }
+
+    if on_save {
+        return;
+    }
+    if response.double_clicked() || response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        acts.push(Act::Play(row.source.clone(), row.index));
+    } else if response.clicked() {
+        acts.push(Act::Select(row.index));
+        // The number and the cover start it with one click.
+        let start = if row.show.cover { at.cover.right() } else { at.title - 8.0 };
+        if response.interact_pointer_pos().is_some_and(|at| at.x < start) {
+            acts.push(match row.current {
+                true => Act::Do(Do::Toggle),
+                false => Act::Play(row.source.clone(), row.index),
+            });
+        }
+    }
+    menu(&response, track, row, acts);
+}
+
+pub(super) fn menu(response: &egui::Response, track: &Track, row: &Row<'_>, acts: &mut Vec<Act>) {
+    if response.container_secondary_clicked() {
+        acts.push(Act::Select(row.index));
+    }
+    let open = response.container_secondary_clicked().then_some(egui::SetOpenCommand::Bool(true));
+    Popup::context_menu(response).open_memory(open).show(|ui| {
+        ui.spacing_mut().button_padding = widgets::MENU_PADDING;
+        ui.set_min_width(190.0);
+        if track.playable {
+            if ui.button("Play").clicked() {
+                acts.push(Act::Play(row.source.clone(), row.index));
+            }
+            if ui.button("Add to queue").clicked() {
+                acts.push(Act::Enqueue(track.uri.clone()));
+            }
+            let saved = row.saved.unwrap_or(*row.source == Source::Liked);
+            let words = if saved { "Remove from Liked Songs" } else { "Save to Liked Songs" };
+            if ui.button(words).clicked() {
+                acts.push(Act::Save(track.uri.clone(), !saved));
+            }
+            ui.separator();
+        }
+        if let Some(album) = &track.album
+            && ui.button("Go to album").clicked()
+        {
+            acts.push(Act::Open(album_page(album, track.cover.clone(), &track.artists)));
+        }
+        for artist in track.artists.iter().take(6) {
+            if ui.button(format!("Go to {}", artist.name)).clicked() {
+                acts.push(Act::Open(artist_page(artist)));
+            }
+        }
+        if let Some(url) = link(&track.uri) {
+            ui.separator();
+            if ui.button("Copy link").clicked() {
+                acts.push(Act::Copy(url.clone()));
+            }
+            if ui.button("Open in Spotify").clicked() {
+                acts.push(Act::Link(url));
+            }
+        }
+    });
+}
+
+pub(super) fn note(ui: &mut Ui, words: &str, p: Palette) {
+    let at = pos2(ui.max_rect().left() + EDGE + 4.0, ui.cursor().top() + 24.0);
+    widgets::text(ui, at, words, 13.5, 400.0, p.dim, ui.available_width() - 40.0);
+}
+
+pub(super) const LOADING: &str = "Loading…";
+
+/// Says that something is still on its way, once it takes long enough to wonder.
+pub(super) fn waiting(ui: &mut Ui, since: Instant, words: &str, p: Palette) {
+    let later = if words == LOADING { "Still waiting for Spotify…" } else { words };
+    let steps = [(400, words), (5000, later)].map(|(ms, w)| (Duration::from_millis(ms), w));
+    let waited = since.elapsed();
+    if let Some((_, words)) = steps.iter().rev().find(|(at, _)| waited >= *at) {
+        note(ui, words, p);
+    }
+    if let Some((next, _)) = steps.iter().find(|(at, _)| waited < *at) {
+        ui.ctx().request_repaint_after(*next - waited);
+    }
+}
+
+/// Returns true when asked to try again now.
+pub(super) fn trouble(ui: &mut Ui, words: &str, again: bool, p: Palette) -> bool {
+    Frame::NONE
+        .inner_margin(egui::Margin::symmetric(24, 12))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(words).color(p.dim));
+            if again {
+                ui.label(egui::RichText::new("Hush tries again by itself.").color(p.faint));
+            }
+            ui.add_space(12.0);
+            ui.button("Try again").clicked()
+        })
+        .inner
+}
+
+/// `1 song`, `1,284 songs`.
+pub(super) fn count(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{} {one}s", grouped(n)) }
+}
+
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn counts_are_easy_to_read() {
+        for (n, text) in [(0, "0"), (999, "999"), (1000, "1,000"), (1234567, "1,234,567")] {
+            assert_eq!(super::grouped(n), text);
+        }
+    }
+}

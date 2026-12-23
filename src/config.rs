@@ -1,0 +1,88 @@
+//! Settings on disk. Holds no secrets and nothing about what was played.
+
+use crate::secret::write_private;
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub client_id: String,
+    pub theme: Theme,
+    /// Play on this computer through Spotify's own headless player.
+    pub local_playback: bool,
+    pub soloist_path: Option<PathBuf>,
+    /// The library shows covers only.
+    pub narrow_library: bool,
+    pub hide_now_playing: bool,
+    /// Closing the window ends Hush, instead of leaving its icon next to the clock.
+    pub quit_on_close: bool,
+    /// Whether LRCLIB may be asked for lyrics. It isn't Spotify, so the user decides.
+    pub lyrics: bool,
+    /// Keeps no lists and covers for the next start.
+    pub no_cache: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub config: PathBuf,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+}
+
+impl Paths {
+    pub fn system() -> Option<Self> {
+        let var = |name: &str| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        if cfg!(windows) {
+            let local = var("LOCALAPPDATA")?.join("hush");
+            return Some(Self {
+                config: var("APPDATA")?.join("hush"),
+                data: local.join("data"),
+                cache: local.join("cache"),
+            });
+        }
+        let home = var("HOME")?;
+        if cfg!(target_os = "macos") {
+            let support = home.join("Library/Application Support/hush");
+            return Some(Self { config: support.clone(), data: support, cache: home.join("Library/Caches/hush") });
+        }
+        let base = |name, fallback| var(name).unwrap_or_else(|| home.join(fallback)).join("hush");
+        Some(Self {
+            config: base("XDG_CONFIG_HOME", ".config"),
+            data: base("XDG_DATA_HOME", ".local/share"),
+            cache: base("XDG_CACHE_HOME", ".cache"),
+        })
+    }
+
+    pub fn under(root: &Path) -> Self {
+        Self { config: root.join("config"), data: root.join("data"), cache: root.join("cache") }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.config.join("settings.json")
+    }
+
+    pub fn load(&self) -> Config {
+        fs::read(self.file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, config: &Config) -> std::io::Result<()> {
+        write_private(&self.file(), &serde_json::to_vec_pretty(config)?)
+    }
+}
+
+/// A Client ID is 32 hexadecimal characters.
+pub fn valid_client_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}

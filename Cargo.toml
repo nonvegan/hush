@@ -1,0 +1,68 @@
+[package]
+name = "hush"
+version = "0.1.0"
+edition = "2024"
+description = "A quiet, fast Spotify player"
+publish = false
+
+[features]
+# A stand-in for Spotify on this computer, for tests and screenshots. Never in a release.
+mock = ["dep:jpeg-encoder"]
+
+[dependencies]
+# The same library that HTTPS uses here.
+aws-lc-rs = { version = "1.20", default-features = false }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
+getrandom = "0.4.4"
+jpeg-encoder = { version = "0.7.1", optional = true }
+keyring = "4.2.0"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+winit = { version = "0.30", default-features = false }
+ureq = { version = "~3.6", default-features = false, features = ["rustls", "gzip"] }
+zeroize = "1.9.2"
+zune-jpeg = "0.5.17"
+
+# The icon next to the clock, and starting together with Windows.
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+windows-registry = "0.101"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.7", features = ["process"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = true
+
+[dev-dependencies]
+jpeg-encoder = "0.7.1"
+png = "0.18.1"
+
+[[example]]
+name = "shots"
+required-features = ["mock"]
+
+[[example]]
+name = "demo"
+required-features = ["mock"]
+
+[[test]]
+name = "flow"
+required-features = ["mock"]
+
+[[test]]
+name = "soloist"
+harness = false
+required-features = ["mock"]
