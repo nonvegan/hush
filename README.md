@@ -13,7 +13,7 @@ A quiet, fast Spotify player for Windows, Mac, Linux and Android.
 
 </div>
 
-![The home page of Hush, with a made-up library](docs/hush.png)
+![The home page of Hush](docs/hush.png)
 
 Your library, search, the queue and what is playing. No recommendations, no podcasts, no pop-ups.
 
@@ -26,10 +26,6 @@ Your library, search, the queue and what is playing. No recommendations, no podc
   through [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own small player.
 - **Works from the keyboard**, and follows your light or dark theme.
 - **Private.** No analytics, no crash reports, no server of its own. Your session is in the system's keychain.
-
-![Lyrics that follow the song](docs/lyrics.png)
-
-<img src="docs/small-window.png" alt="The small window with lyrics" width="380">
 
 ## Before you start
 
@@ -85,8 +81,6 @@ To remove Hush, sign out in Settings first. That deletes your session, the lists
 like any other program.
 
 ## On the phone
-
-<img src="docs/android-home.png" alt="Home on Android" width="260"> <img src="docs/android-player.png" alt="The player on Android" width="260"> <img src="docs/android-lyrics.png" alt="Lyrics on Android" width="260">
 
 Hush for Android is a remote: the Spotify app on the phone makes the sound, because Soloist doesn't exist for Android.
 It uses the same Rust core as the desktop program, with native screens. Pinning, days in "Recently played" and lock

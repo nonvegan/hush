@@ -3,6 +3,9 @@
 //!     cargo run --release --features mock --example shots -- out-folder
 //!
 //! Also prints how long the interface needs per frame.
+//!
+//! With a second folder it draws only the home page, with the music in there: `answers.json` holds
+//! what Spotify would say to each path, and `covers` the pictures.
 
 use eframe::egui::{self, Color32, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, TextureId, pos2, vec2};
 use egui::epaint::{ImageData, Primitive, Vertex};
@@ -232,10 +235,33 @@ fn look(texture: &Texture, u: f32, v: f32) -> [f32; 4] {
     [0, 1, 2, 3].map(|i| (a[i] * (1.0 - fx) + b[i] * fx) * (1.0 - fy) + (c[i] * (1.0 - fx) + d[i] * fx) * fy)
 }
 
+fn home_with(music: &Path, root: &Path, picture: PathBuf) {
+    let text = std::fs::read(music.join("answers.json")).expect("no answers.json");
+    let answers: HashMap<String, serde_json::Value> = serde_json::from_slice(&text).unwrap();
+    let mock = Mock::start(vec![], Duration::from_millis(1));
+    let covers = music.join("covers");
+    mock.script(move |r| {
+        let path = r.path.split('?').next()?;
+        let body = match path.strip_prefix("i.scdn.co/image/") {
+            Some(name) => std::fs::read(covers.join(format!("{}.jpg", name.split('x').next()?))).ok()?,
+            None => answers.get(path.strip_prefix("api.spotify.com/v1/")?)?.to_string().into_bytes(),
+        };
+        (r.method == "GET").then_some((200, vec![], body))
+    });
+    let mut s = Stage::new(root, &mock, Theme::Dark, true, vec2(1280.0, 800.0));
+    s.settle();
+    s.save(picture);
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("give a folder for the pictures"));
     std::fs::create_dir_all(&out).unwrap();
     let root = std::env::temp_dir().join(format!("hush-shots-{}", std::process::id()));
+    if let Some(music) = std::env::args().nth(2) {
+        home_with(Path::new(&music), &root, out.join("hush.png"));
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
     let mock = Mock::start(covers(), Duration::from_millis(1));
     let full = vec2(1280.0, 800.0);
 
