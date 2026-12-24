@@ -2,6 +2,9 @@
 pub const WAVES: [[f32; 3]; 3] = [[42.0, -19.5, 10.0], [35.0, 6.5, 4.5], [27.0, 29.5, 0.0]];
 pub const THICK: f32 = 11.0;
 const STEPS: usize = 32;
+/// The disc for a dark theme and for a light one. Not quite black and white, or it could not be told
+/// from a taskbar or a page of the same colour.
+const DISC: [f32; 2] = [56.0, 220.0];
 
 /// One of the waves as a line.
 pub fn points([half, y, swing]: [f32; 3]) -> [[f32; 2]; STEPS + 1] {
@@ -12,7 +15,7 @@ pub fn points([half, y, swing]: [f32; 3]) -> [[f32; 2]; STEPS + 1] {
 }
 
 /// The app icon as RGBA: a wave, a smaller one and a flat line, like sound going quiet. White on a
-/// black disc for a dark theme, black on a white one for a light theme. Drawn here, so there is no
+/// dark disc for a dark theme, black on a light one for a light theme. Drawn here, so there is no
 /// image file to keep. `build.rs` includes this file too, for the icon of the Windows program.
 pub fn rgba(size: u32, dark: bool) -> Vec<u8> {
     // A small icon needs more of the disc to stay readable.
@@ -37,7 +40,8 @@ pub fn rgba(size: u32, dark: bool) -> Vec<u8> {
                 let along = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
                 ink = ink.max(cover((x - ax - dx * along).hypot(y - ay - dy * along) - THICK / 2.0));
             }
-            let shade = (255.0 * if dark { ink } else { 1.0 - ink }).round() as u8;
+            let (disc, line) = if dark { (DISC[0], 255.0) } else { (DISC[1], 0.0) };
+            let shade = (disc + (line - disc) * ink).round() as u8;
             let disc = cover(x.hypot(y) - middle * 0.975 * unit);
             out.extend([shade, shade, shade, (disc * 255.0).round() as u8]);
         }
