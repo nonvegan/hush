@@ -27,8 +27,17 @@ impl Clock {
             let clock = CURRENT_USER.open(r"Control Panel\International").and_then(|key| key.get_string("iTime"));
             Self { ahead: -bias.clamp(-DAY / 60, DAY / 60) * 60, halves: clock.is_ok_and(|clock| clock == "0") }
         }
-        #[cfg(not(all(windows, feature = "desktop")))]
+        #[cfg(all(test, not(windows)))]
+        return Self::noon();
+        #[cfg(not(any(test, all(windows, feature = "desktop"))))]
         Self::default()
+    }
+
+    /// It is noon for the tests, so that "today" means the same to them soon after midnight.
+    #[cfg(all(test, not(windows)))]
+    fn noon() -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        Self { ahead: DAY / 2 - now.rem_euclid(DAY), halves: false }
     }
 
     /// Which day it was, counted from 1970.
