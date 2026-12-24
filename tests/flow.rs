@@ -336,6 +336,20 @@ fn both(world: &World, source: &Source) -> (hush::api::Chunk, hush::api::Chunk) 
     (first, new)
 }
 
+/// Waits until so many things are on disk. They are written after they are shown.
+fn kept(paths: &Paths, things: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let whole = |file: std::io::Result<std::fs::DirEntry>| file.is_ok_and(|f| f.path().extension().is_none());
+    let count = || {
+        std::fs::read_dir(paths.cache.join("library"))
+            .map_or(0, |all| all.filter_map(|f| whole(f).then_some(())).count())
+    };
+    while count() < things {
+        assert!(Instant::now() < deadline, "only {} of {things} things were kept", count());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[test]
 fn the_next_start_shows_lists_and_covers_before_spotify_answers() {
     let root = std::env::temp_dir().join(format!("hush-again-{}", std::process::id()));
@@ -365,8 +379,7 @@ fn the_next_start_shows_lists_and_covers_before_spotify_answers() {
     picture(&world, &cover);
     both(&world, &search);
     let asked = world.requests("i.scdn.co").len();
-    // What is kept is written after it is shown. Another request on every loader waits for that.
-    (0..6).for_each(|_| drop(both(&world, &Source::Queue)));
+    kept(&paths, 2);
     drop(world);
 
     let world = start(true);
@@ -389,7 +402,8 @@ fn the_next_start_shows_lists_and_covers_before_spotify_answers() {
     assert!(!both(&world, &Source::Playlists).0.old);
     assert!(!paths.cache.join("library").exists(), "turned off");
     drop(world);
-    std::fs::remove_dir_all(root).unwrap();
+    // Something may still be being kept in there.
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -423,6 +437,7 @@ fn where_music_was_played_from_is_remembered_beyond_the_last_songs() {
     assert_eq!(world.requests("recently-played").len(), 1);
     let played = songs(&world);
     assert_eq!(played.len(), 50);
+    kept(&paths, 4);
     drop(world);
 
     // Since then one song was played, and Spotify tells nothing older.
@@ -463,5 +478,6 @@ fn where_music_was_played_from_is_remembered_beyond_the_last_songs() {
         assert!(!bytes.windows(10).any(|w| w == b"Late train"));
     }
     drop(world);
-    std::fs::remove_dir_all(root).unwrap();
+    // Something may still be being kept in there.
+    let _ = std::fs::remove_dir_all(root);
 }
