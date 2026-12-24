@@ -73,9 +73,10 @@ The same app works for Hush on all your devices.
 
 Without this, Hush controls Spotify on your other devices. With it, this computer is one of them.
 
-1. Download [Soloist](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates) and unpack it
-   into `~/.local/bin`, on Windows into `%LOCALAPPDATA%\Programs\Soloist`. Hush opens that folder for you in
-   Settings → This computer.
+1. On Windows, tick **Soloist** in the installer, which then downloads it from Spotify. Or do it yourself:
+   [download it](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates) and unpack it into
+   `%LOCALAPPDATA%\Programs\Soloist`, on Mac and Linux into `~/.local/bin`. Hush opens that folder for you in Settings →
+   This computer.
 2. Create a Soloist API key on the [dashboard](https://developer.spotify.com/dashboard/soloist).
 3. In Settings → This computer, choose **Turn on** and paste the key.
 4. Once only: in a Spotify app on the same network, open the device list and choose **Hush**.

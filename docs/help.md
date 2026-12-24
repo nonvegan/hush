@@ -11,7 +11,8 @@ Look at Settings → This computer. It says when Soloist couldn't sign in, and w
 
 If nothing happens at all, try your phone, because Spotify's computer app sometimes doesn't finish connecting.
 
-Spotify makes each Soloist download stop working after 90 days. Hush says so when that happens.
+Spotify makes each Soloist download stop working after 90 days. Hush says so when that happens. On
+Windows, start the Hush installer again and tick **Soloist** to get the latest one.
 
 ## If something is slow
 

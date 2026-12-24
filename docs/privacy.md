@@ -9,7 +9,8 @@ followed. There are no analytics, crash reports or update checks. Pictures, and 
 
 If you turn on lyrics, `lrclib.net` gets the name, artist, album and length of each song whose lyrics you open, and sees
 your IP address, but nothing about your account. If you turn on Soloist, that program makes its own connections to
-Spotify.
+Spotify. If you tick it in the Windows installer, the installer downloads it from `soloist-builds.spotifycdn.com`.
+Spotify publishes no checksum for it, so nothing but the secure connection shows that the file is the right one.
 
 ## What it can do with your account
 

@@ -12,6 +12,10 @@ SetCompressor /SOLID lzma
 
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hush"
 !define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
+; Spotify doesn't allow others to hand it out, so it isn't in the installer.
+!define SOLOIST "https://soloist-builds.spotifycdn.com/soloist_release_windows_x86_64.zip"
+; The programs of a 64-bit Windows, seen from this installer, which is a 32-bit program.
+!define TOOLS "$WINDIR\Sysnative"
 ; Where Task Manager notes that an entry was turned off.
 !define SWITCHES "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
@@ -23,6 +27,7 @@ BrandingText "Hush ${VERSION}"
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_COMPONENTSPAGE_NODESC
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Soloist is Spotify's own small player, for playing on this computer. Using it means accepting Spotify's terms of use. It also needs a key, which you enter in the settings of Hush."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Hush.exe"
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "Hush will be removed. Your settings and your session stay. To remove them too, cancel, and sign out in Hush first."
 !insertmacro MUI_PAGE_COMPONENTS
@@ -87,6 +92,25 @@ SectionEnd
 Section "Start together with Windows" STARTUP
     ; The same entry that the settings of Hush write.
     WriteRegStr HKCU "${RUN}" "Hush" '"$INSTDIR\Hush.exe" --background'
+SectionEnd
+
+; Not chosen by itself, so an update or a silent installation never downloads anything.
+; Choosing it again brings the latest one, which is needed every 90 days.
+Section /o "Soloist, to play on this computer (download from Spotify)" SOLOIST_PLAYER
+    InitPluginsDir
+    DetailPrint "Downloading Soloist from Spotify..."
+    nsExec::ExecToLog '"${TOOLS}\curl.exe" --fail --silent --show-error --proto =https --connect-timeout 20 --max-time 900 --output "$PLUGINSDIR\soloist.zip" "${SOLOIST}"'
+    Pop $0
+    ${If} $0 == 0
+        ; Hush looks here, and one folder further down.
+        CreateDirectory "$LOCALAPPDATA\Programs\Soloist"
+        DetailPrint "Unpacking Soloist..."
+        nsExec::ExecToLog '"${TOOLS}\tar.exe" -xf "$PLUGINSDIR\soloist.zip" -C "$LOCALAPPDATA\Programs\Soloist"'
+        Pop $0
+    ${EndIf}
+    ${If} $0 != 0
+        MessageBox MB_OK|MB_ICONEXCLAMATION "Soloist could not be installed. Hush is, and works without it. Settings > This computer shows how to add Soloist." /SD IDOK
+    ${EndIf}
 SectionEnd
 
 Section "-What wasn't chosen"
