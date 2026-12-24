@@ -37,8 +37,6 @@ pub(crate) enum Signal {
     /// The window was hidden and is about to be drawn again.
     Back,
     Do(Do),
-    /// The taskbar became dark, or light.
-    Taskbar(bool),
 }
 
 /// Reaches the window from anywhere, also while it is hidden.
@@ -84,28 +82,16 @@ struct Window {
     round: bool,
 }
 
-/// Whether the taskbar is dark. Windows has a setting for it apart from the one for programs.
-fn dark_taskbar() -> bool {
-    #[cfg(windows)]
-    if let Ok(key) =
-        windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-    {
-        return key.get_u32("SystemUsesLightTheme") != Ok(1);
-    }
-    true
-}
-
 /// The icon at the size that Windows wants for `points` on this screen.
 #[cfg(windows)]
-fn picture(window: &winit::window::Window, points: f64, dark: bool) -> Option<winit::window::Icon> {
+fn picture(window: &winit::window::Window, points: f64) -> Option<winit::window::Icon> {
     let size = (points * window.scale_factor()).round() as u32;
-    winit::window::Icon::from_rgba(icon::rgba(size, dark), size, size).ok()
+    winit::window::Icon::from_rgba(icon::rgba(size), size, size).ok()
 }
 
 #[cfg(windows)]
 impl Window {
-    /// Gives the title bar the colour of the top of the window, which Windows 10 ignores, and
-    /// the icon that goes with it.
+    /// Gives the title bar the colour of the top of the window, which Windows 10 ignores.
     fn caption(&mut self, dark: bool) {
         use winit::platform::windows::{Color, WindowExtWindows};
         if self.dark.replace(dark) == Some(dark) {
@@ -118,7 +104,6 @@ impl Window {
         window.set_title_background_color(Some(side));
         window.set_title_text_color(text);
         window.set_border_color(Some(line));
-        window.set_window_icon(picture(window, 16.0, dark));
     }
 
     /// Windows 10 has no round corners and ignores this.
@@ -151,7 +136,7 @@ impl eframe::App for Window {
                 Signal::Do(what) => self.app.act(what),
                 Signal::Glance => self.app.glance(),
                 Signal::Back => self.app.back(),
-                Signal::Open | Signal::Quit | Signal::Taskbar(_) => {}
+                Signal::Open | Signal::Quit => {}
             }
         }
         let title = self.app.window_title();
@@ -225,15 +210,13 @@ impl Host<'_> {
         window.focus_window();
     }
 
-    /// Gives the icons on the taskbar the background of its theme.
-    fn paint(&self, dark: bool) {
-        if let Some(tray) = &self.tray {
-            tray.paint(dark);
-        }
-        #[cfg(windows)]
+    /// Windows shows another size on the taskbar than on the title bar.
+    #[cfg(windows)]
+    fn paint(&self) {
         if let Some(window) = self.window() {
             use winit::platform::windows::WindowExtWindows;
-            window.set_taskbar_icon(picture(&window, 32.0, dark));
+            window.set_window_icon(picture(&window, 16.0));
+            window.set_taskbar_icon(picture(&window, 32.0));
         }
     }
 
@@ -251,7 +234,6 @@ impl Host<'_> {
                         self.inner.window_event(event_loop, window.id(), WindowEvent::CloseRequested);
                     }
                 }
-                Signal::Taskbar(dark) => self.paint(dark),
                 other => self.shared.for_app.borrow_mut().push(other),
             }
         }
@@ -261,7 +243,7 @@ impl Host<'_> {
 impl ApplicationHandler<UserEvent> for Host<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.tray.is_none() {
-            self.tray = Tray::new(&self.bell, dark_taskbar());
+            self.tray = Tray::new(&self.bell);
             self.shared.icon.set(self.tray.is_some());
         }
         let hidden = std::mem::take(&mut self.background) && self.tray.is_some();
@@ -270,7 +252,8 @@ impl ApplicationHandler<UserEvent> for Host<'_> {
         if hidden {
             self.hide(event_loop);
         }
-        self.paint(dark_taskbar());
+        #[cfg(windows)]
+        self.paint();
         self.settle(event_loop);
     }
 
@@ -316,11 +299,11 @@ impl ApplicationHandler<UserEvent> for Host<'_> {
 }
 
 pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result {
-    // On Windows the icons depend on the theme, and eframe would put its own over them.
+    // On Windows the icons have the sizes it asks for, and eframe would put its own over them.
     let icon = if cfg!(windows) {
         egui::IconData::default()
     } else {
-        egui::IconData { rgba: icon::rgba(64, true), width: 64, height: 64 }
+        egui::IconData { rgba: icon::rgba(64), width: 64, height: 64 }
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -341,22 +324,6 @@ pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result
                 Ask::Open => Signal::Open,
                 Ask::Quit => Signal::Quit,
             });
-        });
-    }
-    #[cfg(windows)]
-    {
-        // Windows only tells windows about it, and winit doesn't pass it on.
-        let bell = bell.clone();
-        std::thread::spawn(move || {
-            let mut last = dark_taskbar();
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let dark = dark_taskbar();
-                if dark != last {
-                    last = dark;
-                    bell.ring(Signal::Taskbar(dark));
-                }
-            }
         });
     }
     let shared = Rc::new(Shared::default());

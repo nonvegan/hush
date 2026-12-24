@@ -19,6 +19,7 @@ pub enum Icon {
     Muted,
     Search,
     Settings,
+    Home,
     Back,
     Forward,
     Unfold,
@@ -155,6 +156,11 @@ pub fn draw(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color
                 let out = Vec2::angled(turn as f32 * std::f32::consts::FRAC_PI_4) * k;
                 painter.add(Shape::line(vec![center + out * 5.0, center + out * 7.2], Stroke::new(2.0 * k, color)));
             }
+        }
+        Icon::Home => {
+            let walls = [(8.0, 2.0), (13.8, 7.0), (13.8, 13.8), (2.2, 13.8), (2.2, 7.0)];
+            painter.add(Shape::closed_line(walls.map(|(x, y)| at(x, y)).to_vec(), pen));
+            line(&[(6.2, 13.8), (6.2, 9.6), (9.8, 9.6), (9.8, 13.8)]);
         }
         Icon::Back => line(&[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)]),
         Icon::Forward => line(&[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)]),

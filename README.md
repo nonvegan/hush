@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
-  <img src="docs/logo-light.svg" alt="Hush logo: a wave, a smaller wave and a flat line" width="96">
-</picture>
+<img src="docs/logo.svg" alt="Hush logo: a wave, a smaller wave and a flat line" width="96">
 
 # Hush
 

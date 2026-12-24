@@ -5,7 +5,7 @@ use super::widgets::{self, Button};
 use super::{Act, App, Do, Page};
 use crate::icons::{self, Icon};
 use crate::theme::Palette;
-use eframe::egui::{self, Align2, FontId, Frame, Id, Key, Rect, Role, Ui, Vec2, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align2, FontId, Frame, Id, Key, Rect, Ui, pos2, vec2};
 
 /// How wide the search field gets. Beyond that it would only be a long empty bar.
 const WIDEST: f32 = 640.0;
@@ -14,12 +14,10 @@ impl App {
     pub(super) fn top(&mut self, ui: &mut Ui, acts: &mut Vec<Act>, p: Palette) {
         let rect = ui.max_rect();
         let y = rect.center().y;
-        let mark = Rect::from_center_size(pos2(rect.left() + 44.0, y), Vec2::splat(36.0));
-        let home = widgets::press(ui, mark, Id::unique("home"));
-        home.widget_info(|| WidgetInfo::selected(Role::Button, true, self.view().page == Page::Home, "Home"));
-        icons::mark(ui.painter(), home.rect.center(), 28.0, p.text);
-        widgets::focus(ui, &home, p);
-        if home.on_hover_text("Home (Alt Home)").clicked() {
+        let on = self.view().page == Page::Home;
+        let home = Button { icon: Icon::Home, size: 18.0, label: "Home (Alt Home)", on };
+        // In line with what is below it.
+        if widgets::button(ui, Id::unique("home"), pos2(rect.left() + 39.0, y), &home, p, p.back).clicked() {
             acts.push(Act::Open(Page::Home));
         }
         for (x, icon, label, there, what) in [

@@ -26,7 +26,7 @@ fn framed(size: u32) -> Vec<u8> {
     let edge = ((size - inner) / 2) as usize;
     let mut out = vec![0; (size * size * 4) as usize];
     let (long, short) = (size as usize * 4, inner as usize * 4);
-    for (row, line) in icon::rgba(inner, true).chunks(short).enumerate() {
+    for (row, line) in icon::rgba(inner).chunks(short).enumerate() {
         let start = (row + edge) * long + edge * 4;
         out[start..start + short].copy_from_slice(line);
     }

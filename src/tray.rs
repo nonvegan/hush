@@ -4,13 +4,14 @@ use crate::window::Bell;
 
 #[cfg(windows)]
 pub struct Tray {
-    icon: tray_icon::TrayIcon,
+    /// It goes away with this.
+    _icon: tray_icon::TrayIcon,
 }
 
 #[cfg(windows)]
 impl Tray {
     /// Has to be called on the thread of the window.
-    pub fn new(bell: &Bell, dark: bool) -> Option<Self> {
+    pub fn new(bell: &Bell) -> Option<Self> {
         use crate::ui::Do;
         use crate::window::Signal;
         use std::sync::Arc;
@@ -31,7 +32,7 @@ impl Tray {
         .ok()?;
         let icon = TrayIconBuilder::new()
             .with_tooltip("Hush")
-            .with_icon(picture(dark)?)
+            .with_icon(picture()?)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
@@ -58,18 +59,13 @@ impl Tray {
             }
             _ => {}
         }));
-        Some(Self { icon })
-    }
-
-    /// Follows the theme of the taskbar.
-    pub fn paint(&self, dark: bool) {
-        let _ = self.icon.set_icon(picture(dark));
+        Some(Self { _icon: icon })
     }
 }
 
 #[cfg(windows)]
-fn picture(dark: bool) -> Option<tray_icon::Icon> {
-    tray_icon::Icon::from_rgba(crate::icon::rgba(32, dark), 32, 32).ok()
+fn picture() -> Option<tray_icon::Icon> {
+    tray_icon::Icon::from_rgba(crate::icon::rgba(32), 32, 32).ok()
 }
 
 #[cfg(not(windows))]
@@ -77,9 +73,7 @@ pub struct Tray;
 
 #[cfg(not(windows))]
 impl Tray {
-    pub fn new(_: &Bell, _: bool) -> Option<Self> {
+    pub fn new(_: &Bell) -> Option<Self> {
         None
     }
-
-    pub fn paint(&self, _: bool) {}
 }

@@ -53,8 +53,7 @@ fn ico(sizes: &[u32]) -> Vec<u8> {
         for part in [40, size, size * 2, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
             body.extend(part.to_le_bytes());
         }
-        // Files have one icon, whatever the theme is.
-        let pixels = icon::rgba(size, true);
+        let pixels = icon::rgba(size);
         for row in pixels.chunks((size * 4) as usize).rev() {
             for p in row.chunks(4) {
                 body.extend([p[2], p[1], p[0], p[3]]);
