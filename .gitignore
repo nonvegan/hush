@@ -1,3 +1,4 @@
 /target
 /dist
 *.ps1
+/benchmark.md

@@ -27,6 +27,21 @@ Your library, search, the queue and what is playing. No recommendations, no podc
 - **Works from the keyboard**, and follows your light or dark theme.
 - **Private.** No analytics, no crash reports, no server of its own. Your session is in the system's keychain.
 
+## Compared with the Spotify app
+
+| | Hush 0.1.0 | Spotify 1.3.14 |
+| --- | ---: | ---: |
+| Start, until the window is there | **66 ms** | 696 ms |
+| Memory, open and idle | **85 MB** | 632 MB |
+| Processor, open and idle (of one core) | **0.1 %** | 2.7 % |
+| Processes | **3** | 7 |
+| Size on disk | **37 MB** | 454 MB |
+
+Measured on 24 December 2026 on one computer: Windows 10 Pro, Ryzen 7 5700X3D, 32 GB. Both were signed in and nothing
+played. The start is the middle of five, after one that doesn't count, and ends when the window appears, which can be
+before everything in it has loaded. Idle is 30 seconds, half a minute after the start. Soloist is included for Hush.
+Covers and other saved data are not part of the size. Other computers will give other numbers.
+
 ## Before you start
 
 - You need **Spotify Premium**. Spotify requires it for the API and for Soloist.
