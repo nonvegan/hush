@@ -336,16 +336,17 @@ fn both(world: &World, source: &Source) -> (hush::api::Chunk, hush::api::Chunk) 
     (first, new)
 }
 
+/// What is kept on disk, without what is just being written. That has another name until it is whole.
+fn whole(paths: &Paths) -> Vec<PathBuf> {
+    let all = std::fs::read_dir(paths.cache.join("library")).into_iter().flatten().flatten();
+    all.map(|file| file.path()).filter(|path| path.extension().is_none()).collect()
+}
+
 /// Waits until so many things are on disk. They are written after they are shown.
 fn kept(paths: &Paths, things: usize) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let whole = |file: std::io::Result<std::fs::DirEntry>| file.is_ok_and(|f| f.path().extension().is_none());
-    let count = || {
-        std::fs::read_dir(paths.cache.join("library"))
-            .map_or(0, |all| all.filter_map(|f| whole(f).then_some(())).count())
-    };
-    while count() < things {
-        assert!(Instant::now() < deadline, "only {} of {things} things were kept", count());
+    while whole(paths).len() < things {
+        assert!(Instant::now() < deadline, "only {} of {things} things were kept", whole(paths).len());
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -473,8 +474,10 @@ fn where_music_was_played_from_is_remembered_beyond_the_last_songs() {
     assert_eq!(total, (false, 51));
 
     // On disk nothing of it can be read.
-    for file in std::fs::read_dir(paths.cache.join("library")).unwrap().flatten() {
-        let bytes = std::fs::read(file.path()).unwrap();
+    let files = whole(&paths);
+    assert!(files.len() >= 4);
+    for file in files {
+        let bytes = std::fs::read(file).unwrap();
         assert!(!bytes.windows(10).any(|w| w == b"Late train"));
     }
     drop(world);

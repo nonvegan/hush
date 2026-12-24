@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -117,9 +117,13 @@ fn date(i: usize) -> String {
     format!("{}-{:02}-{:02}T10:00:00Z", 2026 - i / 336, 12 - i / 28 % 12, 28 - i % 28)
 }
 
-/// So many seconds ago, the way Spotify writes it.
+/// So many seconds before the first question, the way Spotify writes it. What was played then stays
+/// played then, however often it is asked for.
 fn earlier(seconds: u64) -> String {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() - seconds;
+    static FIRST_ASKED: OnceLock<u64> = OnceLock::new();
+    let first =
+        *FIRST_ASKED.get_or_init(|| SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs());
+    let now = first - seconds;
     let (days, clock) = ((now / 86_400) as i64 + 719_468, now % 86_400);
     let era = days / 146_097;
     let day = days % 146_097;
