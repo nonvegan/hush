@@ -12,7 +12,7 @@ members = ["android/core"]
 [features]
 default = ["desktop"]
 # The window. The Android app has its own and shares everything else.
-desktop = ["dep:eframe", "dep:keyring", "dep:tray-icon", "dep:windows-registry", "dep:winit"]
+desktop = ["dep:eframe", "dep:keyring", "dep:souvlaki", "dep:tray-icon", "dep:windows-registry", "dep:winit"]
 # A stand-in for Spotify on this computer, for tests and screenshots. Never in a release.
 mock = ["dep:jpeg-encoder"]
 
@@ -33,8 +33,9 @@ ureq = { version = "~3.6", default-features = false, features = ["rustls", "gzip
 zeroize = "1.9.2"
 zune-jpeg = "0.5.17"
 
-# The icon next to the clock, and starting together with Windows.
+# The media keys, the icon next to the clock, and starting together with Windows.
 [target.'cfg(windows)'.dependencies]
+souvlaki = { version = "0.9.3", optional = true, default-features = false }
 tray-icon = { version = "0.28", optional = true, default-features = false }
 windows-registry = { version = "0.101", optional = true }
 

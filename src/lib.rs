@@ -23,6 +23,8 @@ pub mod startup;
 mod icon;
 #[cfg(feature = "desktop")]
 mod icons;
+#[cfg(all(feature = "desktop", any(windows, test)))]
+mod media;
 #[cfg(feature = "desktop")]
 mod theme;
 #[cfg(feature = "desktop")]

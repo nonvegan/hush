@@ -12,6 +12,9 @@ your IP address, but nothing about your account. If you turn on Soloist, that pr
 Spotify. If you tick it in the Windows installer, the installer downloads it from `soloist-builds.spotifycdn.com`.
 Spotify publishes no checksum for it, so nothing but the secure connection shows that the file is the right one.
 
+On Windows, Hush tells the system the title, artist and album of what plays, because the media keys need that. Windows
+shows them next to its volume control and can show them on the lock screen, and other programs of yours can read them.
+
 ## What it can do with your account
 
 Read and change playback, read and change your saved music, read your playlists,

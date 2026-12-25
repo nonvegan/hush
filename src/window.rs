@@ -36,6 +36,8 @@ pub(crate) enum Signal {
     Glance,
     /// The window was hidden and is about to be drawn again.
     Back,
+    /// Plays or pauses, whichever it is that doesn't happen already.
+    Play(bool),
     Do(Do),
 }
 
@@ -80,6 +82,12 @@ struct Window {
     /// Whether it is the small window, which Windows doesn't round by itself.
     #[cfg(windows)]
     round: bool,
+    /// The media keys. From the first song on, so that the start doesn't wait for them.
+    #[cfg(windows)]
+    media: Option<crate::media::Media>,
+    /// Asked for only once, also if it isn't there.
+    #[cfg(windows)]
+    media_asked: bool,
 }
 
 /// The icon at the size that Windows wants for `points` on this screen.
@@ -104,6 +112,16 @@ impl Window {
         window.set_title_background_color(Some(side));
         window.set_title_text_color(text);
         window.set_border_color(Some(line));
+    }
+
+    fn media(&mut self) {
+        if self.app.now.track.is_some() && !std::mem::replace(&mut self.media_asked, true) {
+            let window = self.shared.window.borrow();
+            self.media = window.as_ref().and_then(|window| crate::media::Media::new(window, &self.bell));
+        }
+        if let Some(media) = &mut self.media {
+            media.tell(&self.app.now);
+        }
     }
 
     /// Windows 10 has no round corners and ignores this.
@@ -136,9 +154,13 @@ impl eframe::App for Window {
                 Signal::Do(what) => self.app.act(what),
                 Signal::Glance => self.app.glance(),
                 Signal::Back => self.app.back(),
+                Signal::Play(on) if on != self.app.now.playing => self.app.act(Do::Toggle),
+                Signal::Play(_) => {}
                 Signal::Open | Signal::Quit => {}
             }
         }
+        #[cfg(windows)]
+        self.media();
         if self.app.mini.on {
             let screen = self.shared.window.borrow().as_ref().and_then(|window| window.current_monitor());
             self.app.mini.screen = screen.map(|screen| {
@@ -360,6 +382,10 @@ pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result
             dark: None,
             #[cfg(windows)]
             round: false,
+            #[cfg(windows)]
+            media: None,
+            #[cfg(windows)]
+            media_asked: false,
         }))
     });
     let inner = eframe::create_native("hush", options, create, &event_loop);

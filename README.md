@@ -151,7 +151,7 @@ On a Mac it is `Cmd` instead of `Ctrl`. Right-click anything for more, such as "
 - **Its lyrics** aren't available either. They come from LRCLIB, which doesn't have every song.
 - **Requests are limited** for personal apps. Hush loads only what you look at, and says so when it has to wait.
 
-Can't find something? Paste its Spotify link into the search field. Keyboard media keys don't work yet.
+Can't find something? Paste its Spotify link into the search field.
 
 ## Build it
 

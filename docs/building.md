@@ -59,6 +59,7 @@ runs by itself for ordinary commits:
 | `src/auth.rs`, `src/secret.rs` | Sign-in and where the session is kept |
 | `src/cache.rs` | The encrypted lists and covers |
 | `src/lyrics.rs` | Lyrics from LRCLIB |
+| `src/media.rs` | The media keys |
 | `src/window.rs`, `src/tray.rs` | The window, and the icon that stays when it is closed |
 | `src/instance.rs`, `src/startup.rs` | Running once, and starting with Windows |
 | `packaging/` | The installers for Windows and Mac |
