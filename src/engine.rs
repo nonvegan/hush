@@ -818,17 +818,45 @@ fn deliver(api: &Arc<Api>, chunks: Vec<Chunk>, out: &Out, cache: &Cache) {
     }
 }
 
-/// Decodes a cover. Oversized pictures are refused first.
+/// The longest side that a cover may have, in pixels.
+const LARGEST: usize = 2048;
+
+/// Decodes a cover. Most are JPEG, but Spotify sends some that people uploaded as WebP.
 fn paint(url: Text, bytes: &[u8]) -> Option<Picture> {
+    let webp = bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP");
+    let (size, rgb) = if webp { read_webp(bytes)? } else { read_jpeg(bytes)? };
+    (rgb.len() == size[0] * size[1] * 3 && !rgb.is_empty()).then_some(Picture { url, size, rgb })
+}
+
+/// The size and the colours. Oversized pictures are refused before they take up memory.
+fn read_webp(bytes: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
+    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let (width, height) = decoder.dimensions();
+    let size = [width as usize, height as usize];
+    if size[0].max(size[1]) > LARGEST {
+        return None;
+    }
+    let mut pixels = vec![0; decoder.output_buffer_size()?];
+    decoder.read_image(&mut pixels).ok()?;
+    if decoder.has_alpha() {
+        // What is see-through becomes black.
+        let on_black = |p: &[u8; 4]| [p[0], p[1], p[2]].map(|c| (u16::from(c) * u16::from(p[3]) / 255) as u8);
+        pixels = pixels.as_chunks::<4>().0.iter().flat_map(on_black).collect();
+    }
+    Some((size, pixels))
+}
+
+fn read_jpeg(bytes: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
-    let options =
-        DecoderOptions::default().set_max_width(2048).set_max_height(2048).jpeg_set_out_colorspace(ColorSpace::RGB);
+    let options = DecoderOptions::default()
+        .set_max_width(LARGEST)
+        .set_max_height(LARGEST)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     let rgb = decoder.decode().ok()?;
     let info = decoder.info()?;
-    let size = [info.width as usize, info.height as usize];
-    (rgb.len() == size[0] * size[1] * 3 && !rgb.is_empty()).then_some(Picture { url, size, rgb })
+    Some(([info.width as usize, info.height as usize], rgb))
 }
 
 /// Owns the truth about what is playing.
@@ -1205,5 +1233,43 @@ impl From<Heard> for Track {
             from: None,
             explicit: heard.explicit,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image_webp::{ColorType, WebPEncoder};
+
+    fn webp(pixels: &[u8], width: u32, height: u32, color: ColorType) -> Vec<u8> {
+        let mut out = Vec::new();
+        WebPEncoder::new(&mut out).encode(pixels, width, height, color).unwrap();
+        out
+    }
+
+    #[test]
+    fn covers_may_be_webp() {
+        let rgb = [200, 10, 20, 30, 220, 40];
+        let picture = paint("a".into(), &webp(&rgb, 2, 1, ColorType::Rgb8)).unwrap();
+        assert_eq!((picture.size, &picture.rgb[..]), ([2, 1], &rgb[..]));
+
+        let clear = [200, 10, 20, 255, 200, 10, 20, 0];
+        let picture = paint("a".into(), &webp(&clear, 2, 1, ColorType::Rgba8)).unwrap();
+        assert_eq!((picture.size, &picture.rgb[..]), ([2, 1], &[200, 10, 20, 0, 0, 0][..]));
+    }
+
+    #[test]
+    fn broken_and_oversized_covers_are_refused() {
+        let whole = webp(&[90; 32 * 32 * 3], 32, 32, ColorType::Rgb8);
+        for end in 0..whole.len() - 1 {
+            // Some are cut so late that all colours are there. None may bring the app down.
+            let _ = paint("a".into(), &whole[..end]);
+        }
+        assert!(paint("a".into(), &whole[..whole.len() / 2]).is_none());
+        assert!(paint("a".into(), b"RIFF\0\0\0\0WEBP").is_none());
+        assert!(paint("a".into(), b"<html>").is_none());
+        assert!(paint("a".into(), b"").is_none());
+        let wide = LARGEST + 1;
+        assert!(paint("a".into(), &webp(&vec![0; wide * 3], wide as u32, 1, ColorType::Rgb8)).is_none());
     }
 }
