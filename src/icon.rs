@@ -1,15 +1,19 @@
 /// In a box of 100 × 100 around the middle: half the width, the height, and how far it swings.
 pub const WAVES: [[f32; 3]; 3] = [[42.0, -19.5, 10.0], [35.0, 6.5, 4.5], [27.0, 29.5, 0.0]];
 pub const THICK: f32 = 11.0;
+/// How far all of them lean to the right, in degrees.
+const LEAN: f32 = 6.3;
 const STEPS: usize = 32;
 /// The colour of rust, like the language. It stands out on dark and on light.
 const DISC: [u8; 3] = [0xb7, 0x41, 0x0e];
 
 /// One of the waves as a line.
 pub fn points([half, y, swing]: [f32; 3]) -> [[f32; 2]; STEPS + 1] {
+    let (sin, cos) = LEAN.to_radians().sin_cos();
     std::array::from_fn(|step| {
         let along = step as f32 / STEPS as f32;
-        [half * (2.0 * along - 1.0), y - swing * (along * std::f32::consts::TAU).sin()]
+        let (x, y) = (half * (2.0 * along - 1.0), y - swing * (along * std::f32::consts::TAU).sin());
+        [x * cos - y * sin, x * sin + y * cos]
     })
 }
 
