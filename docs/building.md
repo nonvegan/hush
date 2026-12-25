@@ -51,6 +51,9 @@ runs by itself for ordinary commits:
   `Cargo.toml`.
 - **By hand** (Actions → Release → Run workflow) it builds and tries both, and keeps them with that run for a week.
 
+Both first compare every library in `Cargo.lock` with the [RustSec](https://rustsec.org) database, and stop if one has a
+known vulnerability. To do that here: `cargo install cargo-audit`, then `cargo audit`.
+
 ## What is where
 
 | File | Role |
@@ -61,6 +64,7 @@ runs by itself for ordinary commits:
 | `src/lyrics.rs` | Lyrics from LRCLIB |
 | `src/update.rs` | Looking for a newer release, and installing it |
 | `src/media.rs` | The media keys |
+| `src/taskbar.rs`, `taskbar/` | The buttons below the preview on the Windows taskbar, and the calls to Windows for them |
 | `src/window.rs`, `src/tray.rs` | The window, and the icon that stays when it is closed |
 | `src/instance.rs`, `src/startup.rs` | Running once, and starting with Windows |
 | `packaging/` | The installers for Windows and Mac |

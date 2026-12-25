@@ -36,8 +36,27 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo test --locked --features mock
 
+  # Stops here if a library has a known vulnerability. One that is merely no longer looked after is only listed.
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      NAME: cargo-audit-x86_64-unknown-linux-musl-v0.23.0
+      SUM: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get cargo-audit
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/audit.tgz" "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${NAME##*-v}/$NAME.tgz"
+          echo "$SUM  $RUNNER_TEMP/audit.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP"
+      - name: Compare the libraries with the RustSec database
+        run: '"$RUNNER_TEMP/$NAME/cargo-audit" audit'
+
   windows:
-    needs: test
+    needs: [test, audit]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -107,7 +126,7 @@ jobs:
           Check 'Windows forgot it' (-not (Test-Path $entry))
 
   mac:
-    needs: test
+    needs: [test, audit]
     runs-on: macos-15
     timeout-minutes: 45
     steps:
