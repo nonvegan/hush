@@ -3,7 +3,7 @@
 use super::lists::EDGE;
 use super::{Act, App, Part, Stage, widgets};
 use crate::auth::REDIRECT;
-use crate::config::{Theme, valid_client_id};
+use crate::config::valid_client_id;
 use crate::secret::{Place, Secret};
 use crate::soloist::{self, Status};
 use crate::startup;
@@ -18,7 +18,7 @@ const DASHBOARD: &str = "https://developer.spotify.com/dashboard";
 const WIDTH: f32 = 520.0;
 /// About as tall as the first page is.
 const TALL: f32 = 420.0;
-const ROW: f32 = 48.0;
+pub(super) const ROW: f32 = 48.0;
 
 impl App {
     pub(crate) fn welcome(&mut self, ui: &mut Ui) {
@@ -131,6 +131,7 @@ impl App {
         let mut x = tabs.left() + EDGE + 4.0;
         for (part, name) in [
             (Part::General, "General"),
+            (Part::Design, "Design"),
             (Part::Computer, "This computer"),
             (Part::Privacy, "Privacy"),
             (Part::Help, "Help"),
@@ -150,6 +151,7 @@ impl App {
                     ui.set_max_width(WIDTH + 40.0);
                     match self.part {
                         Part::General => self.general(ui, acts, p),
+                        Part::Design => self.design(ui, p),
                         Part::Computer => {
                             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                             self.player_settings(ui, acts, p);
@@ -163,21 +165,6 @@ impl App {
     }
 
     fn general(&mut self, ui: &mut Ui, acts: &mut Vec<Act>, p: Palette) {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-        widgets::text(ui, rect.left_center(), "Theme", 13.5, 500.0, p.text, 200.0);
-        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
-        let mut x = rect.right();
-        for (theme, name) in [(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "System")] {
-            x -= widgets::pill_width(ui, name);
-            let at = pos2(x, rect.center().y);
-            if widgets::pill(ui, Id::unique(("theme", name)), at, name, self.config.theme == theme, p).clicked() {
-                self.config.theme = theme;
-                self.apply_theme(ui.ctx());
-                self.store();
-            }
-            x -= 6.0;
-        }
-
         if cfg!(any(windows, feature = "mock")) {
             if option(ui, "Start with Windows", "", self.autostart, p) {
                 if !startup::turn(!self.autostart) {

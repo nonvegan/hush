@@ -594,9 +594,9 @@ pub(super) fn song(ui: &Ui, rect: Rect, id: Id, track: &Track, row: &Row<'_>, ar
         let icon = if row.current && row.playing { Icon::Pause } else { Icon::Play };
         icons::draw(ui.painter(), icon, mark, 13.0, p.text, p.back);
     } else if row.current && row.playing {
-        motion::bars(ui, mark, 13.0, p.text);
+        motion::bars(ui, mark, 13.0, p.main);
     } else if row.current {
-        icons::draw(ui.painter(), Icon::Pause, mark, 13.0, p.text, p.back);
+        icons::draw(ui.painter(), Icon::Pause, mark, 13.0, p.main, p.back);
     } else {
         let words = row.spot.as_ref().map_or(row.index + 1, |s| s.number).to_string();
         ui.painter().text(mark, Align2::CENTER_CENTER, words, FontId::proportional(13.0), p.dim);

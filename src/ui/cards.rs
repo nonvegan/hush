@@ -107,7 +107,7 @@ pub(super) fn card(
     }
     widgets::text(ui, pos2(rect.left(), y + 18.0), &detail, 12.0, 400.0, p.dim, rect.width());
     if plays {
-        motion::bars(ui, pos2(rect.right() - 7.0, y), 12.0, p.text);
+        motion::bars(ui, pos2(rect.right() - 7.0, y), 12.0, p.main);
     }
     let mut on_button = false;
     if over {
@@ -150,7 +150,7 @@ fn song_card(ui: &Ui, rect: Rect, id: Id, track: &Track, row: &Row<'_>, art: &mu
     let ink = if track.playable { p.text } else { p.faint };
     widgets::text(ui, pos2(rect.left(), y), &track.name, 13.5, 550.0, ink, room);
     if plays {
-        motion::bars(ui, pos2(rect.right() - 7.0, y), 12.0, p.text);
+        motion::bars(ui, pos2(rect.right() - 7.0, y), 12.0, p.main);
     }
     let by = pos2(rect.left(), y + 18.0);
     match track.artists.first() {
@@ -472,7 +472,7 @@ impl App {
             let name = ui.painter().layout_job(name);
             ui.painter().galley(pos2(left, y - name.size().y / 2.0), name, p.text);
             if plays {
-                motion::bars(ui, pos2(rect.right() - 19.0, y), 13.0, p.text);
+                motion::bars(ui, pos2(rect.right() - 19.0, y), 13.0, p.main);
             }
             // The cover plays, the name opens.
             let mut on_button = false;

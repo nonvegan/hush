@@ -191,7 +191,7 @@ fn tab(ui: &Ui, left: Pos2, label: &str, on: bool, p: Palette) -> Response {
     let color = if response.hovered() { p.text } else { color };
     widgets::text(ui, left, label, 15.0, 600.0, color, 200.0);
     if on {
-        ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(2.0, p.text));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(2.0, p.main));
     }
     widgets::focus(ui, &response, p);
     response

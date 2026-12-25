@@ -268,7 +268,7 @@ impl App {
             ui.painter().rect_filled(area, 6.0, p.hover);
         }
         let ink = if on || response.hovered() || response.has_focus() { p.text } else { p.dim };
-        icons::draw(ui.painter(), icon, at, 15.0, ink, p.side);
+        icons::draw(ui.painter(), icon, at, 15.0, if on { p.main } else { ink }, p.side);
         widgets::text(ui, pos2(left, at.y), name, 13.0, 500.0, ink, room);
         widgets::focus(ui, &response, p);
         self.device_menu(&response, RectAlign::TOP_START, acts, p);
@@ -317,7 +317,7 @@ impl App {
 
 /// Tells "on" from "off" without relying on brightness alone.
 fn dot(ui: &Ui, center: Pos2, p: Palette) {
-    ui.painter().circle_filled(center + vec2(0.0, 13.0), 1.6, p.text);
+    ui.painter().circle_filled(center + vec2(0.0, 13.0), 1.6, p.main);
 }
 
 pub(crate) fn album_page(album: &Named, cover: Option<crate::model::Covers>, by: &[Named]) -> Page {

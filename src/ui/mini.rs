@@ -52,7 +52,7 @@ pub(crate) struct Mini {
     /// Lyrics and the cover are below the song and its controls, not above them.
     down: bool,
     /// How far the lyrics or the cover have come out, from 0 to 1.
-    out: f32,
+    pub out: f32,
     /// They are on their way back, and the window folds up when they are gone.
     pub closing: bool,
     size: Vec2,
@@ -269,10 +269,7 @@ impl Mini {
         let goal = [goal.r(), goal.g(), goal.b()].map(f32::from);
         let side = match show.side {
             Some(side) if loading => side,
-            Some(side) => std::array::from_fn(|i| {
-                // In steps that are small enough for the smallest difference.
-                motion::nearer(ui, side[i] / 25.0, goal[i] / 25.0, motion::SLOW) * 25.0
-            }),
+            Some(side) => motion::fade(ui, side, goal),
             None => goal,
         };
         show.side = Some(side);

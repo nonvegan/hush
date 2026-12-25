@@ -10,6 +10,7 @@ macro_rules! ctrl {
 mod bar;
 mod cards;
 mod days;
+mod design;
 mod lists;
 mod lyrics;
 pub(crate) mod mini;
@@ -114,6 +115,7 @@ pub(crate) enum Page {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Part {
     General,
+    Design,
     Computer,
     Privacy,
     Help,
@@ -282,6 +284,9 @@ pub struct App {
     wheel: wheel::Wheel,
     pub(crate) mini: mini::Mini,
     pub(crate) part: Part,
+    /// The main colour, on its way from one cover to the next.
+    tint: Option<[f32; 3]>,
+    mixing: design::Mixing,
     /// Signing out was clicked once.
     pub(crate) leaving: bool,
     pub(crate) covers: Covers,
@@ -360,6 +365,8 @@ impl App {
             wheel: Default::default(),
             mini: Default::default(),
             part: Part::General,
+            tint: None,
+            mixing: Default::default(),
             leaving: false,
             covers: Covers::default(),
             query: String::new(),
@@ -1317,6 +1324,7 @@ impl App {
         if self.outgrown() {
             self.resize(&ctx, false);
         }
+        self.tint(ui);
         match self.stage {
             Stage::Resuming => self.blank(ui),
             Stage::Welcome { .. } => self.welcome(ui),

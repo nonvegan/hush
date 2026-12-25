@@ -86,6 +86,12 @@ impl App {
         self.words = Some(words);
     }
 
+    /// For the screenshots.
+    #[cfg(feature = "mock")]
+    pub fn paint_with(&mut self, main: crate::config::Main) {
+        self.config.main = main;
+    }
+
     pub fn allow_lyrics(&mut self) {
         self.config.lyrics = true;
         self.store();

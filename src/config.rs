@@ -17,11 +17,24 @@ pub enum Theme {
     Dark,
 }
 
+/// The colour of the play button, and of everything that is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Main {
+    /// White on dark, black on light.
+    #[default]
+    Plain,
+    /// From the cover of the song that plays.
+    Cover,
+    Own([u8; 3]),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub client_id: String,
     pub theme: Theme,
+    pub main: Main,
     /// Play on this computer through Spotify's own headless player.
     pub local_playback: bool,
     /// Closing the window ends Hush, instead of leaving its icon next to the clock.

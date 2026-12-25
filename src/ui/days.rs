@@ -335,7 +335,7 @@ impl Look<'_> {
             widgets::text(ui, pos2(at.added, y), &self.time, 13.0, 400.0, p.dim, at.end - at.added);
         }
         if plays {
-            motion::bars(ui, pos2(at.save, y), 13.0, p.text);
+            motion::bars(ui, pos2(at.save, y), 13.0, p.main);
         }
         if single {
             let time = crate::theme::clock(first.ms);

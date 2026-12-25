@@ -50,7 +50,7 @@ impl App {
             acts.push(Act::Open(Page::Settings));
         }
         if newer {
-            ui.painter().circle_filled(at + vec2(9.0, -9.0), 3.0, p.text);
+            ui.painter().circle_filled(at + vec2(9.0, -9.0), 3.0, p.main);
         }
     }
 

@@ -17,6 +17,7 @@ Your library, search, the queue and what is playing. No recommendations, no podc
 - **Fast.** A native program written in Rust, not a website in a window. Lists you have seen before open at once.
 - **Your music first.** Home shows what you play most and what you played last, then your playlists and albums.
   Pin what you want at the top.
+- **Your colour** for the play button and everything that is on, or the one of the cover.
 - **Lyrics** that follow the song, if you turn them on.
 - **Buttons on the taskbar** of Windows: like, previous, play and next, below the preview of the window.
 - **A small window** that stays on top of your other programs, with the song and, if you like, the lyrics, in a quiet

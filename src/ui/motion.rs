@@ -121,6 +121,12 @@ pub(super) fn nearer(ui: &Ui, now: f32, goal: f32, pace: f32) -> f32 {
     if (next - goal).abs() < 0.01 { goal } else { next }
 }
 
+/// The same for a colour, in parts from 0 to 255.
+pub(super) fn fade(ui: &Ui, now: [f32; 3], goal: [f32; 3]) -> [f32; 3] {
+    // In steps that are small enough for the smallest difference.
+    std::array::from_fn(|i| nearer(ui, now[i] / 25.0, goal[i] / 25.0, SLOW) * 25.0)
+}
+
 /// Whether "Animation effects" is off in the settings of Windows. Asked for every step, so that
 /// a change counts at once.
 pub(super) fn unwanted() -> bool {

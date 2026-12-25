@@ -21,6 +21,10 @@ pub struct Palette {
     pub faint: Color32,
     /// The part of a slider that is still to come, and what can't be used now.
     pub rail: Color32,
+    /// For what plays and what is on. The user can choose it.
+    pub main: Color32,
+    /// For what is drawn on that.
+    pub ink: Color32,
 }
 
 const fn grey(v: u8) -> Color32 {
@@ -37,6 +41,8 @@ pub const DARK: Palette = Palette {
     dim: grey(0xa3),
     faint: grey(0x8c),
     rail: grey(0x4a),
+    main: grey(0xee),
+    ink: grey(0x1a),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -49,11 +55,92 @@ pub const LIGHT: Palette = Palette {
     dim: grey(0x5a),
     faint: grey(0x6a),
     rail: grey(0xc4),
+    main: grey(0x18),
+    ink: grey(0xff),
 };
 
 /// How bright a coloured background is, for each theme. Every grey of the palette can be read on it.
 const DEEP: f32 = 0.019;
 const PALE: f32 = 0.87;
+
+/// How bright the main colour has to be at least on dark, and may be at most on light. Then it is
+/// three times as bright as every background that it lies on, or the other way round.
+const LIT: f32 = 0.17;
+const SHADED: f32 = 0.22;
+
+fn linear(colour: [u8; 3]) -> [f32; 3] {
+    colour.map(|part| (f32::from(part) / 255.0).powf(2.2))
+}
+
+fn display(linear: [f32; 3]) -> [u8; 3] {
+    linear.map(|part| (part.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8)
+}
+
+/// The colour as it is used in this theme: the same, unless it couldn't be seen.
+pub fn seen(colour: [u8; 3], dark: bool) -> Color32 {
+    let parts = linear(colour);
+    let now = light(parts);
+    let [r, g, b] = if dark && now < LIT {
+        let white = (LIT - now) / (1.0 - now);
+        display(parts.map(|part| part + (1.0 - part) * white))
+    } else if !dark && now > SHADED {
+        display(parts.map(|part| part * SHADED / now))
+    } else {
+        colour
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+fn with_main(p: Palette, dark: bool, colour: [u8; 3]) -> Palette {
+    let main = seen(colour, dark);
+    // White looks better on a strong colour, and in the light theme it can always be read.
+    let bright = light(linear([main.r(), main.g(), main.b()])) > if dark { 0.18 } else { SHADED + 0.01 };
+    Palette { main, ink: if bright { grey(0x0c) } else { Color32::WHITE }, ..p }
+}
+
+/// Where a colour is on the rainbow, from 0 to 1. Grey is at 0.
+pub fn hue(colour: [u8; 3]) -> f32 {
+    let [r, g, b] = colour.map(f32::from);
+    let most = r.max(g).max(b);
+    let range = most - r.min(g).min(b);
+    if range == 0.0 {
+        return 0.0;
+    }
+    let sixth = if most == r {
+        (g - b) / range
+    } else if most == g {
+        2.0 + (b - r) / range
+    } else {
+        4.0 + (r - g) / range
+    };
+    sixth.rem_euclid(6.0) / 6.0
+}
+
+/// The colour there, as strong as the ones that Hush suggests.
+pub fn rainbow(hue: f32) -> [u8; 3] {
+    [5.0, 3.0, 1.0].map(|shift| {
+        let at = (shift + hue * 6.0).rem_euclid(6.0);
+        let part = 0.86 * (1.0 - 0.64 * at.min(4.0 - at).clamp(0.0, 1.0));
+        (part * 255.0).round() as u8
+    })
+}
+
+/// Where the user's own main colour is kept, for `palette`.
+fn chosen() -> egui::Id {
+    egui::Id::unique("main colour")
+}
+
+/// The main colour from now on, or none for white and black.
+pub fn choose(ctx: &egui::Context, main: Option<[u8; 3]>) {
+    let before = ctx.data(|data| data.get_temp::<[u8; 3]>(chosen()));
+    if before != main {
+        ctx.data_mut(|data| match main {
+            Some(main) => drop(data.insert_temp(chosen(), main)),
+            None => data.remove::<[u8; 3]>(chosen()),
+        });
+        ctx.request_repaint();
+    }
+}
 
 /// How bright a colour looks, from 0 to 1.
 fn light([r, g, b]: [f32; 3]) -> f32 {
@@ -73,14 +160,7 @@ pub fn tone(rgb: &[u8]) -> [u8; 3] {
             // Grey only wins when there is hardly anything else.
             (12, 1.0)
         } else {
-            let hue = if most == r {
-                (g - b) / range
-            } else if most == g {
-                2.0 + (b - r) / range
-            } else {
-                4.0 + (r - g) / range
-            };
-            ((hue.rem_euclid(6.0) * 2.0) as usize % 12, range.sqrt())
+            ((hue(*pixel) * 12.0) as usize % 12, range.sqrt())
         };
         kinds[kind].0 += weight;
         for (sum, part) in kinds[kind].1.iter_mut().zip([r, g, b]) {
@@ -93,7 +173,7 @@ pub fn tone(rgb: &[u8]) -> [u8; 3] {
 
 /// The palette with its side in a quiet version of `tone`.
 pub fn toned(p: Palette, dark: bool, tone: [u8; 3]) -> Palette {
-    let linear = tone.map(|part| (f32::from(part) / 255.0).powf(2.2));
+    let linear = linear(tone);
     // Never quite as strong as the cover itself.
     let most = linear[0].max(linear[1]).max(linear[2]) + 0.002;
     let grey = if dark { 0.12 } else { 0.5 };
@@ -106,7 +186,7 @@ pub fn toned(p: Palette, dark: bool, tone: [u8; 3]) -> Palette {
         let white = (PALE - light(soft)) / (1.0 - light(soft)).max(0.01);
         soft.map(|part| part + (1.0 - part) * white.clamp(0.0, 1.0))
     };
-    let [r, g, b] = side.map(|part| (part.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8);
+    let [r, g, b] = display(side);
     on(p, Color32::from_rgb(r, g, b))
 }
 
@@ -117,7 +197,12 @@ pub fn on(p: Palette, side: Color32) -> Palette {
 }
 
 pub fn palette(ui: &egui::Ui) -> Palette {
-    if ui.visuals().dark_mode { DARK } else { LIGHT }
+    let dark = ui.visuals().dark_mode;
+    let p = if dark { DARK } else { LIGHT };
+    match ui.data(|data| data.get_temp(chosen())) {
+        Some(main) => with_main(p, dark, main),
+        None => p,
+    }
 }
 
 pub fn install(ctx: &egui::Context) {
@@ -289,6 +374,31 @@ mod tests {
                     assert!(found >= least, "{found} on {:?} for {tone:?}", p.side);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn any_main_colour_can_be_seen_and_read_on() {
+        for step in 0..9_u32.pow(3) {
+            let colour = [step % 9, step / 9 % 9, step / 81].map(|part| (part * 31) as u8);
+            for (p, dark) in [(DARK, true), (LIGHT, false)] {
+                let q = with_main(p, dark, colour);
+                // The small window has backgrounds of its own.
+                for behind in [q.back, q.side, toned(q, dark, colour).side] {
+                    let found = contrast(q.main, behind);
+                    assert!(found >= 2.9, "{found} for {colour:?} on {behind:?}");
+                }
+                let found = contrast(q.ink, q.main);
+                assert!(found >= 3.8, "{found} on {colour:?}, dark {dark}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_rainbow_goes_all_the_way_around() {
+        for step in 0..60 {
+            let at = step as f32 / 60.0;
+            assert!((hue(rainbow(at)) - at).abs() < 0.01, "{at}");
         }
     }
 

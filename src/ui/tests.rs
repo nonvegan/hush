@@ -414,6 +414,7 @@ fn the_small_window_comes_and_goes_and_shows_lyrics() {
     window.run(Duration::from_millis(100));
     let line = |i: usize| window.ctx.read_response(egui::Id::unique(("lyric", i))).is_some();
     assert!((0..100).any(line), "no line on screen");
+    window.until("all of it is out", |a| a.mini.out == 1.0);
     window.press(Key::K, Modifiers::NONE);
     folded(&mut window);
     assert_eq!((window.size.y, window.info.outer_rect.unwrap().max), (104.0, corner));
@@ -427,6 +428,7 @@ fn the_small_window_comes_and_goes_and_shows_lyrics() {
     obey(&mut window);
     assert_eq!(window.info.outer_rect.unwrap(), Rect::from_min_size(moved.min, vec2(380.0, 380.0)));
     assert_eq!(play(&mut window), before);
+    window.until("all of it is out", |a| a.mini.out == 1.0);
     window.press(Key::K, Modifiers::NONE);
     folded(&mut window);
     assert_eq!((window.info.outer_rect.unwrap(), play(&mut window)), (moved, before));
@@ -435,6 +437,7 @@ fn the_small_window_comes_and_goes_and_shows_lyrics() {
     window.press(Key::K, Modifiers::NONE);
     obey(&mut window);
     assert_eq!((window.info.outer_rect.unwrap().max, play(&mut window)), (moved.max, before));
+    window.until("all of it is out", |a| a.mini.out == 1.0);
     window.press(Key::K, Modifiers::NONE);
     folded(&mut window);
     window.app.mini.screen = None;
@@ -1621,4 +1624,41 @@ fn the_window_is_named_after_the_song() {
     assert_eq!(window.app.window_title(), "Two, Three - OneFour");
     window.app.now.track.as_mut().unwrap().by = "".into();
     assert_eq!(window.app.window_title(), "OneFour");
+}
+
+#[test]
+fn the_main_colour_is_chosen_in_the_settings_and_kept() {
+    use crate::config::Main;
+    let pictures = crate::mock::covers();
+    let mut window =
+        Window::open("main", move |r| r.path.contains("i.scdn.co").then(|| (200, vec![], pictures[1].clone())));
+    window.until("something plays", |a| a.now.track.is_some());
+    window.app.part = Part::Design;
+    window.app.open(Page::Settings);
+    window.run(Duration::from_millis(300));
+    let choose = |window: &mut Window, name: &str| {
+        let at = window.place(("swatch", name)).center();
+        window.click(at.x, at.y);
+        window.frame(vec![]);
+        window.app.config.main
+    };
+    assert_eq!(window.app.tint, None);
+    let Main::Own(rust) = choose(&mut window, "Rust") else { panic!("not a colour") };
+    assert_eq!(window.app.tint, Some(rust.map(f32::from)));
+    assert_eq!(window.app.paths.load().main, Main::Own(rust), "for the next start");
+
+    assert_eq!(choose(&mut window, "From the cover"), Main::Cover);
+    window.until("the colour of the cover", |a| a.tint.is_some_and(|tint| tint != rust.map(f32::from)));
+
+    // One of the user's own begins where that was, and the strip changes it.
+    assert!(matches!(choose(&mut window, "Your own"), Main::Own(_)));
+    let strip = window.place("hue");
+    window.click(strip.left() + strip.width() / 3.0, strip.center().y);
+    window.frame(vec![]);
+    let Main::Own([r, g, b]) = window.app.config.main else { panic!("not a colour") };
+    assert!(g > r + 50 && g > b + 50, "{r} {g} {b}");
+    assert_eq!(window.app.paths.load().main, Main::Own([r, g, b]));
+
+    assert_eq!(choose(&mut window, "Black and white"), Main::Plain);
+    assert_eq!(window.app.tint, None);
 }

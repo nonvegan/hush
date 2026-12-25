@@ -68,7 +68,11 @@ pub fn tinted(
     let rect = Rect::from_center_size(center, vec2(32.0, 32.0));
     let response = press(ui, rect, id);
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, button.on, button.label));
-    let color = if button.on || response.hovered() || response.has_focus() { p.text } else { idle };
+    let color = match button.on {
+        true => p.main,
+        _ if response.hovered() || response.has_focus() => p.text,
+        _ => idle,
+    };
     let size = button.size * if response.is_pointer_button_down_on() { 0.92 } else { 1.0 };
     icons::draw(ui.painter(), button.icon, center, size, color, behind);
     focus(ui, &response, p);
@@ -93,6 +97,7 @@ pub fn round(ui: &Ui, id: Id, center: Pos2, size: f32, icon: Icon, label: &str, 
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     // Solid, because it also lies on covers.
     let fill = match (response.hovered(), ui.visuals().dark_mode) {
+        (over, _) if p.main != p.text => p.main.lerp_to_gamma(p.text, if over { 0.15 } else { 0.0 }),
         (true, _) => p.text,
         (_, true) => Color32::from_gray(0xdc),
         _ => Color32::from_gray(0x2a),
@@ -100,7 +105,7 @@ pub fn round(ui: &Ui, id: Id, center: Pos2, size: f32, icon: Icon, label: &str, 
     let size = size * if response.is_pointer_button_down_on() { 0.96 } else { 1.0 };
     ui.painter().circle_filled(center, size / 2.0, fill);
     let nudge = if icon == Icon::Play { vec2(size * 0.01, 0.0) } else { vec2(0.0, 0.0) };
-    icons::draw(ui.painter(), icon, center + nudge, size * 0.42, p.back, fill);
+    icons::draw(ui.painter(), icon, center + nudge, size * 0.42, p.ink, fill);
     focus(ui, &response, p);
     response.on_hover_text(label)
 }
@@ -123,13 +128,13 @@ pub fn focus(ui: &Ui, response: &Response, p: Palette) {
 
 /// Two or more of these are a choice, of which one is on.
 pub fn pill(ui: &Ui, id: Id, left: Pos2, label: &str, on: bool, p: Palette) -> Response {
-    let color = if on { p.back } else { p.text };
+    let color = if on { p.ink } else { p.text };
     let galley = ui.painter().layout_job(theme::line(label, 13.0, 500.0, color, 200.0));
     let area = Rect::from_min_size(left - vec2(0.0, 15.0), vec2(galley.size().x + 26.0, 30.0));
     let response = press(ui, area, id);
     response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, label));
     let fill = match (on, response.hovered()) {
-        (true, _) => p.text,
+        (true, _) => p.main,
         (_, true) => p.chosen,
         _ => p.hover,
     };
@@ -156,14 +161,14 @@ pub fn check(ui: &Ui, center: Pos2, on: bool, over: bool, p: Palette) {
         ui.painter().rect_stroke(square, 4.0, pen, StrokeKind::Inside);
         return;
     }
-    ui.painter().rect_filled(square, 4.0, p.text);
+    ui.painter().rect_filled(square, 4.0, p.main);
     let tick = [(-3.6, 0.2), (-1.0, 2.9), (3.8, -2.7)].map(|(x, y)| center + vec2(x, y));
-    ui.painter().add(egui::Shape::line(tick.to_vec(), Stroke::new(1.75, p.back)));
+    ui.painter().add(egui::Shape::line(tick.to_vec(), Stroke::new(1.75, p.ink)));
 }
 
 /// The one thing to do on a page.
 pub fn primary(words: &str, p: Palette) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(words).color(p.back)).fill(p.text)
+    egui::Button::new(egui::RichText::new(words).color(p.ink)).fill(p.main)
 }
 
 pub struct Slide {
@@ -192,9 +197,9 @@ pub fn slider(
     let x = egui::lerp(line.x_range(), value.clamp(0.0, 1.0));
     let round = thick / 2.0;
     ui.painter().rect_filled(line, round, p.rail);
-    ui.painter().rect_filled(line.with_max_x(x), round, p.text);
+    ui.painter().rect_filled(line.with_max_x(x), round, p.main);
     if lit {
-        ui.painter().circle_filled(pos2(x, line.center().y), 5.5, p.text);
+        ui.painter().circle_filled(pos2(x, line.center().y), 5.5, p.main);
     }
     let pointed = response.interact_pointer_pos().map(|at| ((at.x - line.left()) / line.width()).clamp(0.0, 1.0));
     let slide = pointed
