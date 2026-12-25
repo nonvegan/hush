@@ -1365,6 +1365,7 @@ impl App {
     /// Draws every part of the window, in the order in which the Tab key goes through them.
     fn divide(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let p = theme::palette(ui);
+        let q = theme::on(p, p.side);
         let window = ui.max_rect();
         let column = player::column(window.size());
         let (library, player) = match column {
@@ -1374,17 +1375,17 @@ impl App {
         self.middle = library.center().x;
         if column.is_some() && self.large() {
             self.motion.follow(ui, self.at, &self.views[self.at].page, true);
-            region(ui, "player", player, p.side, |ui| self.player(ui, acts, p));
-            region(ui, "cover", library, p.side, |ui| self.large_cover(ui, acts, p));
-            return self.motion.veil(ui, Step::Cover, library, p.side);
+            region(ui, "player", player, q.side, |ui| self.player(ui, acts, q));
+            region(ui, "cover", library, q.side, |ui| self.large_cover(ui, acts, q));
+            return self.motion.veil(ui, Step::Cover, library, q.side);
         }
         let (top, main) = library.split_top_bottom_at_y(library.top() + if column.is_some() { 72.0 } else { 56.0 });
         region(ui, "top", top, p.back, |ui| self.top(ui, acts, p));
         // Not before, as the search field opens its page while it is drawn.
         self.motion.follow(ui, self.at, &self.views[self.at].page, column.is_some());
         match column {
-            Some(_) => region(ui, "player", player, p.side, |ui| self.player(ui, acts, p)),
-            None => region(ui, "bar", player, p.side, |ui| self.bar(ui, acts, p)),
+            Some(_) => region(ui, "player", player, q.side, |ui| self.player(ui, acts, q)),
+            None => region(ui, "bar", player, q.side, |ui| self.bar(ui, acts, q)),
         }
         region(ui, "main", main, p.back, |ui| {
             let coming = egui::UiBuilder::new().max_rect(main.translate(self.motion.shift(ui)));

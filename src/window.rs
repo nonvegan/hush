@@ -111,8 +111,8 @@ impl Window {
         let window = self.shared.window.borrow();
         let Some(window) = window.as_ref() else { return };
         let p = if dark { crate::theme::DARK } else { crate::theme::LIGHT };
-        let [side, text, line] = [p.side, p.text, p.line].map(|c| Color::from_rgb(c.r(), c.g(), c.b()));
-        window.set_title_background_color(Some(side));
+        let [back, text, line] = [p.back, p.text, p.line].map(|c| Color::from_rgb(c.r(), c.g(), c.b()));
+        window.set_title_background_color(Some(back));
         window.set_title_text_color(text);
         window.set_border_color(Some(line));
     }

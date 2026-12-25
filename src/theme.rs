@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
+    /// The library, and beside or below it the player, far enough apart to tell them from each other.
     pub back: Color32,
     pub side: Color32,
     pub line: Color32,
@@ -27,11 +28,11 @@ const fn grey(v: u8) -> Color32 {
 }
 
 pub const DARK: Palette = Palette {
-    back: grey(0x17),
-    side: grey(0x11),
-    line: grey(0x28),
-    hover: grey(0x24),
-    chosen: grey(0x30),
+    back: grey(0x1a),
+    side: grey(0x08),
+    line: grey(0x2b),
+    hover: grey(0x27),
+    chosen: grey(0x33),
     text: grey(0xee),
     dim: grey(0xa3),
     faint: grey(0x8c),
@@ -40,7 +41,7 @@ pub const DARK: Palette = Palette {
 
 pub const LIGHT: Palette = Palette {
     back: grey(0xff),
-    side: grey(0xf6),
+    side: grey(0xe9),
     line: grey(0xe4),
     hover: grey(0xec),
     chosen: grey(0xdf),
