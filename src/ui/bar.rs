@@ -205,9 +205,10 @@ impl App {
         if mute.clicked() {
             acts.push(Act::Do(Do::Mute));
         }
-        let wheel = if over_slider || mute.hovered() { ui.input(|i| i.smooth_scroll_delta().y) } else { 0.0 };
-        if wheel != 0.0 {
-            let new = (f32::from(volume) + wheel.signum() * 2.0).clamp(0.0, 100.0) as u8;
+        let steps = if over_slider || mute.hovered() { self.wheel.steps } else { 0.0 };
+        if steps != 0.0 {
+            let by = steps.signum() * (steps.abs() * 5.0).round().max(1.0);
+            let new = (f32::from(volume) + by).clamp(0.0, 100.0) as u8;
             acts.push(Act::Do(Do::Volume(new)));
         }
     }

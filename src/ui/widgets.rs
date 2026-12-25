@@ -228,6 +228,18 @@ impl Art<'_> {
     }
 
     pub fn square(&mut self, ui: &Ui, rect: Rect, cover: Option<&model::Covers>, radius: impl Into<CornerRadius>) {
+        self.growing(ui, rect, rect.width(), cover, radius);
+    }
+
+    /// A cover that is on its way to another size, sharp enough for a width of `last`.
+    pub fn growing(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        last: f32,
+        cover: Option<&model::Covers>,
+        radius: impl Into<CornerRadius>,
+    ) {
         let radius = radius.into();
         let Some(cover) = cover else {
             ui.painter().rect_filled(rect, radius, hollow(self.p));
@@ -235,13 +247,15 @@ impl Art<'_> {
             return icons::draw(ui.painter(), Icon::Album, rect.center(), size, self.p.faint, hollow(self.p));
         };
         // The smallest picture that is still sharp here.
-        let pixels = rect.width() * ui.pixels_per_point();
+        let pixels = last * ui.pixels_per_point();
         let url = match pixels {
             ..=72.0 => &cover.small,
             ..=360.0 => &cover.large,
             _ => &cover.full,
         };
-        match self.covers.get(self.engine, url) {
+        // Until it is there, a smaller one that is already.
+        let ready = self.covers.get(self.engine, url);
+        match ready.or_else(|| self.covers.ready(&cover.large)).or_else(|| self.covers.ready(&cover.small)) {
             Some((texture, size)) => {
                 // The middle of it, if it isn't square.
                 let share = vec2(size.y, size.x) / size.max_elem();

@@ -1,10 +1,12 @@
 //! The small player: the same window, shrunk into its corner and above all others. It shows the
-//! song and its controls and, if there is room above them, the lyrics or the cover.
+//! song and its controls and, if it is tall enough, the lyrics or the cover below or above them.
 
+use super::motion;
 use super::widgets::{self, Art, Button};
 use super::{Act, App, Do, Stage, region};
 use crate::icons::{self, Icon};
 use crate::theme::{self, Palette};
+use eframe::egui::emath::GuiRounding;
 use eframe::egui::viewport::{ResizeDirection, WindowLevel};
 use eframe::egui::{
     self, CursorIcon, Id, Key, Modifiers, PointerButton, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, ViewportCommand,
@@ -13,7 +15,7 @@ use eframe::egui::{
 
 /// The height of the song with its controls.
 const STRIP: f32 = 104.0;
-/// The least height that something above them is worth.
+/// The least height that lyrics or a cover are worth.
 const WORTH: f32 = 90.0;
 const LEAST: Vec2 = vec2(300.0, STRIP);
 const MOST: Vec2 = vec2(600.0, 900.0);
@@ -23,6 +25,10 @@ const TALL: f32 = 380.0;
 const EDGE: f32 = 5.0;
 /// From the corner that the large window had.
 const GAP: f32 = 20.0;
+/// How far lyrics slide while they appear.
+const WAY: f32 = 28.0;
+/// The height of the taskbar, which the window should not grow behind.
+const TASKBAR: f32 = 48.0;
 
 /// The size of the window that is not small.
 pub(crate) const START: Vec2 = vec2(1280.0, 800.0);
@@ -30,8 +36,16 @@ pub(crate) const SMALLEST: Vec2 = vec2(620.0, 420.0);
 
 pub(crate) struct Mini {
     pub on: bool,
-    /// Lyrics above the song, and not its cover.
+    /// Lyrics with the song, and not its cover.
     pub words: bool,
+    /// The screen that the window is on, if the system tells.
+    pub screen: Option<Rect>,
+    /// Lyrics and the cover are below the song and its controls, not above them.
+    down: bool,
+    /// How far the lyrics or the cover have come out, from 0 to 1.
+    out: f32,
+    /// They are on their way back, and the window folds up when they are gone.
+    pub closing: bool,
     size: Vec2,
     /// The lower right corner of it, where it was last.
     corner: Option<Pos2>,
@@ -42,7 +56,18 @@ pub(crate) struct Mini {
 
 impl Default for Mini {
     fn default() -> Self {
-        Self { on: false, words: false, size: vec2(380.0, STRIP), corner: None, large: None, full: false }
+        Self {
+            on: false,
+            words: false,
+            screen: None,
+            down: true,
+            out: 1.0,
+            closing: false,
+            size: vec2(380.0, STRIP),
+            corner: None,
+            large: None,
+            full: false,
+        }
     }
 }
 
@@ -80,7 +105,10 @@ impl Mini {
         send(ViewportCommand::Decorations(false));
         // Or Windows would fill the screen with it when it is dragged to the top.
         send(ViewportCommand::EnableButtons { close: true, minimized: true, maximize: false });
-        self.place(ctx, self.size);
+        send(ViewportCommand::InnerSize(self.size));
+        if let Some(corner) = self.corner {
+            send(ViewportCommand::OuterPosition(corner - self.size));
+        }
         send(ViewportCommand::MaxInnerSize(MOST));
         send(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
         tips(ctx, false);
@@ -105,20 +133,78 @@ impl Mini {
         tips(ctx, true);
     }
 
-    /// Gives the small window this size. Its corner stays where it is.
-    fn place(&mut self, ctx: &egui::Context, size: Vec2) {
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-        if let Some(corner) = &mut self.corner {
-            let mut at = *corner - size;
-            // In the upper half of the screen it grows down instead.
-            let high = ctx.input(|i| i.viewport().monitor_size).is_some_and(|screen| corner.y < screen.y / 2.0);
-            if high && size.y != self.size.y {
-                at.y = corner.y - self.size.y;
-                corner.y = at.y + size.y;
-            }
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+    /// Whether lyrics can be seen, also while they go.
+    pub fn lines(&self) -> bool {
+        self.on && self.words && self.tall()
+    }
+
+    /// Takes away the lyrics or the cover, and then the room for them.
+    fn close(&mut self, ctx: &egui::Context) {
+        self.closing = true;
+        if motion::unwanted() {
+            self.fold(ctx);
         }
-        self.size = size;
+    }
+
+    fn fold(&mut self, ctx: &egui::Context) {
+        (self.closing, self.words, self.out) = (false, false, 1.0);
+        self.stretch(ctx, STRIP);
+    }
+
+    /// Makes room for lyrics or the cover, which then come out from the song.
+    fn open(&mut self, ctx: &egui::Context, words: bool, height: f32) {
+        // What was about to go comes back from where it is.
+        if !(self.closing && self.words == words) {
+            self.out = if motion::unwanted() { 1.0 } else { 0.0 };
+        }
+        (self.closing, self.words) = (false, words);
+        self.stretch(ctx, height);
+    }
+
+    /// The next frame of it.
+    fn step(&mut self, ui: &Ui, room: bool) {
+        let goal = if self.closing { 0.0 } else { 1.0 };
+        // The window may need a moment to grow.
+        if room && self.out != goal {
+            self.out = motion::nearer(ui, self.out, goal);
+        }
+        if self.closing && (self.out == 0.0 || !room) {
+            self.fold(ui.ctx());
+        }
+        if self.closing || self.out != 1.0 {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn tall(&self) -> bool {
+        self.size.y >= STRIP + WORTH
+    }
+
+    /// Gives the small window this height. The song and its controls stay where they are on the
+    /// screen, so that the same button can be clicked again.
+    fn stretch(&mut self, ctx: &egui::Context, height: f32) {
+        let more = height - self.size.y;
+        if !self.tall() {
+            self.down = self.fits_below(ctx, more);
+        }
+        self.size.y = height;
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.size));
+        if let Some(corner) = &mut self.corner {
+            if self.down {
+                corner.y += more;
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(*corner - self.size));
+            }
+        }
+    }
+
+    /// Whether the window can grow down by this much, or at least better than up.
+    fn fits_below(&self, ctx: &egui::Context, more: f32) -> bool {
+        let first = || ctx.input(|i| i.viewport().monitor_size).map(|size| Rect::from_min_size(Pos2::ZERO, size));
+        let (Some(corner), Some(screen)) = (self.corner, self.screen.or_else(first)) else { return true };
+        let below = screen.bottom() - TASKBAR - corner.y;
+        let above = corner.y - self.size.y - screen.top();
+        below >= more || below >= above
     }
 }
 
@@ -150,6 +236,10 @@ impl App {
         if small == self.mini.on {
             return;
         }
+        if self.mini.closing {
+            self.mini.fold(ctx);
+        }
+        self.mini.out = 1.0;
         if small {
             self.mini.shrink(ctx)
         } else {
@@ -164,25 +254,27 @@ impl App {
         self.mini.on && (!matches!(self.stage, Stage::Open) || self.pick_device || self.focus_search)
     }
 
-    /// Whether the lyrics are on screen in the small window.
+    /// Whether the lyrics are on screen in the small window, to stay.
     pub(super) fn mini_words(&self) -> bool {
-        self.mini.on && self.mini.words && self.mini.size.y >= STRIP + WORTH
+        self.mini.lines() && !self.mini.closing
     }
 
-    /// Shows the lyrics above the song or takes them away.
+    /// Shows the lyrics or takes them away.
     pub(super) fn mini_lyrics(&mut self, ctx: &egui::Context) {
-        let size = self.mini.size;
-        self.mini.words = !self.mini_words();
-        let height = if !self.mini.words { STRIP } else { size.y.max(TALL) };
-        self.mini.place(ctx, vec2(size.x, height));
+        if self.mini_words() {
+            self.mini.close(ctx);
+        } else {
+            self.mini.open(ctx, true, self.mini.size.y.max(TALL));
+        }
     }
 
     /// The same for the cover.
     pub(super) fn mini_cover(&mut self, ctx: &egui::Context) {
-        let size = self.mini.size;
-        let shown = size.y >= STRIP + WORTH && !self.mini.words;
-        self.mini.words = false;
-        self.mini.place(ctx, vec2(size.x, if shown { STRIP } else { size.x + STRIP }));
+        if self.mini.tall() && !self.mini.words && !self.mini.closing {
+            self.mini.close(ctx);
+        } else {
+            self.mini.open(ctx, false, self.mini.size.x + STRIP);
+        }
     }
 
     pub(super) fn mini_keys(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
@@ -211,34 +303,60 @@ impl App {
         self.middle = window.center().x;
         // Below everything else, so that the window can be moved wherever nothing is clicked.
         let ground = ui.interact(window, Id::unique("ground"), Sense::drag());
-        let (above, strip) = window.split_top_bottom_at_y(window.bottom() - STRIP);
-        let room = above.height() >= WORTH;
+        let (strip, rest) = if self.mini.down {
+            window.split_top_bottom_at_y(window.top() + STRIP)
+        } else {
+            let (rest, strip) = window.split_top_bottom_at_y(window.bottom() - STRIP);
+            (strip, rest)
+        };
+        let room = rest.height() >= WORTH;
+        self.mini.step(ui, room);
+        let (out, words) = (self.mini.out, self.mini.words);
         ui.painter().rect_filled(window, 0.0, p.side);
-        if room && self.mini.words {
+        // The strip's own picture of the cover, which the large one grows out of.
+        let thumb = Rect::from_min_size(strip.min + vec2(12.0, 12.0), Vec2::splat(68.0));
+        // The song moves over for it.
+        let beside = if room && !words { 1.0 - out } else { 1.0 };
+        self.strip(ui, strip, egui::lerp(strip.left() + 14.0..=thumb.right() + 14.0, beside), acts, p);
+        if room && words {
             let mut asked = Vec::new();
-            region(ui, "mini-lyrics", above, p.side, |ui| self.lyrics(ui, &mut asked, p));
+            // They come out from behind the song.
+            let way = if self.mini.down { -WAY } else { WAY } * (1.0 - out);
+            let at = rest.translate(vec2(0.0, way.round_to_pixels(ui.pixels_per_point())));
+            region(ui, "mini-lyrics", rest, p.side, |ui| {
+                region(ui, "lines", at, p.side, |ui| self.lyrics(ui, &mut asked, p));
+                ui.painter().rect_filled(rest, 0.0, p.side.gamma_multiply(1.0 - out));
+            });
             // "Not now" means the lyrics, not the page behind them.
             acts.extend(
                 asked.into_iter().map(|act| if matches!(act, Act::Do(Do::Back)) { Act::MiniLyrics } else { act }),
             );
-            ui.painter().hline(strip.x_range(), strip.top(), Stroke::new(1.0, p.line));
+            let line = if self.mini.down { strip.bottom() } else { strip.top() };
+            ui.painter().hline(strip.x_range(), line, Stroke::new(1.0, p.line.gamma_multiply(out)));
+            self.mini_poster(ui, thumb, thumb.width(), 5.0, "Show the large cover", acts, p);
         } else if room {
-            let side = above.size().min_elem();
-            let square = Rect::from_center_size(above.center(), Vec2::splat(side));
-            self.mini_poster(ui, square, 0.0, "Hide the large cover", acts, p);
+            let square = Rect::from_center_size(rest.center(), Vec2::splat(rest.size().min_elem()));
+            let at = thumb.lerp_towards(&square, out);
+            self.mini_poster(ui, at, square.width(), 5.0 * (1.0 - out), "Hide the large cover", acts, p);
+        } else {
+            self.mini_poster(ui, thumb, thumb.width(), 5.0, "Show the large cover", acts, p);
         }
-        self.strip(ui, strip, !room || self.mini.words, acts, p);
         self.handle(ui, window, &ground);
     }
 
     /// Moves and resizes the window, which has no frame of its own.
-    fn handle(&self, ui: &Ui, window: Rect, ground: &egui::Response) {
+    fn handle(&mut self, ui: &Ui, window: Rect, ground: &egui::Response) {
         let (at, from, pressed) = ui.input(|i| {
             (i.pointer.latest_pos(), i.pointer.press_origin(), i.pointer.button_pressed(PointerButton::Primary))
         });
         if let Some((direction, cursor)) = at.and_then(|at| edge(window, at)) {
             ui.ctx().set_cursor_icon(cursor);
             if pressed {
+                if !self.mini.tall() {
+                    // What appears does so on the side that is pulled.
+                    use ResizeDirection::{North, NorthEast, NorthWest};
+                    self.mini.down = !matches!(direction, North | NorthEast | NorthWest);
+                }
                 ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(direction));
             }
         }
@@ -247,13 +365,24 @@ impl App {
         }
     }
 
-    fn mini_poster(&mut self, ui: &Ui, rect: Rect, radius: f32, label: &str, acts: &mut Vec<Act>, p: Palette) {
+    /// The cover, on its way to a width of `last`.
+    #[allow(clippy::too_many_arguments)]
+    fn mini_poster(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        last: f32,
+        radius: f32,
+        label: &str,
+        acts: &mut Vec<Act>,
+        p: Palette,
+    ) {
         let Some(track) = &self.now.track else {
             ui.painter().rect_filled(rect, radius, p.hover);
             return icons::mark(ui.painter(), rect.center(), rect.width() * 0.34, p.rail);
         };
         let mut art = Art { covers: &mut self.covers, engine: &self.engine, p };
-        art.square(ui, rect, track.cover.as_ref(), radius);
+        art.growing(ui, rect, last, track.cover.as_ref(), radius);
         let response = widgets::press(ui, rect, Id::unique("poster"));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         widgets::focus(ui, &response, p);
@@ -262,14 +391,8 @@ impl App {
         }
     }
 
-    /// The song, and the controls for it.
-    fn strip(&mut self, ui: &Ui, area: Rect, cover: bool, acts: &mut Vec<Act>, p: Palette) {
-        let mut left = area.left() + 14.0;
-        if cover {
-            let square = Rect::from_min_size(area.min + vec2(12.0, 12.0), Vec2::splat(68.0));
-            self.mini_poster(ui, square, 5.0, "Show the large cover", acts, p);
-            left = square.right() + 14.0;
-        }
+    /// The song, and the controls for it. Its words begin at `left`.
+    fn strip(&mut self, ui: &Ui, area: Rect, left: f32, acts: &mut Vec<Act>, p: Palette) {
         let right = area.right() - 14.0;
         let y = area.top() + 66.0;
         let (name, by) = (pos2(left, area.top() + 20.0), pos2(left, area.top() + 37.0));

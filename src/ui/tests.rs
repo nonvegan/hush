@@ -240,6 +240,72 @@ fn obey(window: &mut Window) {
     window.frame(vec![]);
 }
 
+/// Waits until the lyrics or the cover are gone, and then for the window.
+fn folded(window: &mut Window) {
+    assert!(window.app.mini.closing);
+    assert!(!window.orders.iter().any(|o| matches!(o, egui::ViewportCommand::InnerSize(_))), "too early");
+    window.until("it folds up", |a| !a.mini.closing);
+    obey(window);
+}
+
+#[test]
+fn the_cover_of_the_small_window_grows_out_of_the_little_one_and_back() {
+    let mut window = Window::open("mini-cover", |_| None);
+    let large = Rect::from_min_size(pos2(100.0, 60.0), vec2(1080.0, 720.0));
+    (window.info.outer_rect, window.info.inner_rect) = (Some(large), Some(large));
+    window.until("something plays", |a| a.now.track.is_some());
+    window.press(Key::P, Modifiers::NONE);
+    obey(&mut window);
+    let little = window.place("poster");
+    assert_eq!(little.size(), vec2(68.0, 68.0));
+    let width = |window: &mut Window| window.place("poster").width();
+    let click = |window: &mut Window| {
+        let pos = window.place("poster").center();
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let press = Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+            window.frame(vec![Event::PointerMoved(pos), press]);
+        }
+    };
+    let resized = |window: &Window| window.orders.iter().any(|o| matches!(o, egui::ViewportCommand::InnerSize(_)));
+    click(&mut window);
+    obey(&mut window);
+    assert_eq!(window.size, vec2(380.0, 484.0));
+    let (mut last, mut between) = (68.0, 0);
+    while last < 380.0 {
+        let now = width(&mut window);
+        assert!(now >= last, "from {last} to {now}");
+        between += usize::from(now > 68.0 && now < 380.0);
+        last = now;
+    }
+    assert!(between > 3, "{between}");
+
+    // The window keeps its size until the cover is back.
+    window.orders.clear();
+    click(&mut window);
+    while window.app.mini.closing {
+        assert!(!resized(&window));
+        let now = width(&mut window);
+        assert!(now <= last, "from {last} to {now}");
+        last = now;
+    }
+    obey(&mut window);
+    assert_eq!((window.size, window.place("poster")), (vec2(380.0, 104.0), little));
+
+    // A second click on the way back turns it around, without a jump.
+    click(&mut window);
+    obey(&mut window);
+    window.run(Duration::from_millis(500));
+    click(&mut window);
+    window.frame(vec![]);
+    let then = width(&mut window);
+    assert!(window.app.mini.closing && then > 68.0 && then < 380.0, "{then}");
+    click(&mut window);
+    assert!(!window.app.mini.closing && width(&mut window) > 100.0);
+    window.run(Duration::from_millis(500));
+    assert_eq!(width(&mut window), 380.0);
+}
+
 #[test]
 fn the_small_window_comes_and_goes_and_shows_lyrics() {
     use egui::viewport::WindowLevel::{AlwaysOnTop, Normal};
@@ -263,24 +329,47 @@ fn the_small_window_comes_and_goes_and_shows_lyrics() {
     window.press(Key::ArrowDown, Modifiers::NONE);
     assert_eq!(window.selected(), chosen);
 
+    // Too low on the screen for lyrics below the song, so they go above it. The button that shows
+    // them stays under the pointer.
+    let play = |window: &mut Window| {
+        let at = window.place("toggle").center();
+        window.info.outer_rect.unwrap().min + at.to_vec2()
+    };
+    let before = play(&mut window);
     window.press(Key::K, Modifiers::NONE);
     obey(&mut window);
     assert_eq!((window.size, window.info.outer_rect.unwrap().max), (vec2(380.0, 380.0), corner));
+    assert_eq!(play(&mut window), before);
     window.until("the lyrics", |a| a.words.as_ref().is_some_and(|w| w.found.is_some()));
     window.run(Duration::from_millis(100));
     let line = |i: usize| window.ctx.read_response(egui::Id::unique(("lyric", i))).is_some();
     assert!((0..100).any(line), "no line on screen");
     window.press(Key::K, Modifiers::NONE);
-    obey(&mut window);
+    folded(&mut window);
     assert_eq!((window.size.y, window.info.outer_rect.unwrap().max), (104.0, corner));
 
-    // Moved to the top of the screen, it grows down.
+    // Moved to the top of the screen, it grows down, and still the song stays where it was.
     let moved = Rect::from_min_size(pos2(700.0, 10.0), window.size);
     (window.info.outer_rect, window.info.inner_rect) = (Some(moved), Some(moved));
     window.frame(vec![]);
+    let before = play(&mut window);
     window.press(Key::K, Modifiers::NONE);
     obey(&mut window);
     assert_eq!(window.info.outer_rect.unwrap(), Rect::from_min_size(moved.min, vec2(380.0, 380.0)));
+    assert_eq!(play(&mut window), before);
+    window.press(Key::K, Modifiers::NONE);
+    folded(&mut window);
+    assert_eq!((window.info.outer_rect.unwrap(), play(&mut window)), (moved, before));
+    // On a second screen above the first one there is no room below, wherever that one ends.
+    window.app.mini.screen = Some(Rect::from_min_size(pos2(0.0, -1000.0), vec2(1920.0, 1160.0)));
+    window.press(Key::K, Modifiers::NONE);
+    obey(&mut window);
+    assert_eq!((window.info.outer_rect.unwrap().max, play(&mut window)), (moved.max, before));
+    window.press(Key::K, Modifiers::NONE);
+    folded(&mut window);
+    window.app.mini.screen = None;
+    window.press(Key::K, Modifiers::NONE);
+    obey(&mut window);
 
     // Its background moves it, its edge resizes it.
     window.orders.clear();
@@ -328,6 +417,36 @@ fn a_full_screen_window_comes_back_full() {
     window.frame(vec![]);
     obey(&mut window);
     assert_eq!((window.size, window.info.maximized), (vec2(1280.0, 800.0), Some(true)));
+}
+
+#[test]
+fn a_step_of_the_wheel_moves_a_list_or_the_volume() {
+    let mut window = Window::open("wheel", |_| None);
+    window.app.open(Page::List(Source::Liked, None));
+    window.until("the songs", |a| loaded(a, &Source::Liked, 0..20));
+    window.until("something plays", |a| a.now.volume.is_some());
+    let turn = |window: &mut Window, at: Pos2, by: f32| {
+        window.frame(vec![Event::PointerMoved(at)]);
+        window.frame(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        }]);
+        window.run(Duration::from_millis(500));
+    };
+    let song = |window: &mut Window| window.place(("row", 5usize)).top();
+    let before = song(&mut window);
+    turn(&mut window, pos2(400.0, 500.0), -1.0);
+    assert!((before - song(&mut window) - 100.0).abs() < 1.0, "{before} {}", song(&mut window));
+    turn(&mut window, pos2(400.0, 500.0), 1.0);
+    assert!((before - song(&mut window)).abs() < 1.0);
+
+    let slider = window.place("volume").center();
+    let volume = window.app.now.volume.unwrap();
+    turn(&mut window, slider, -1.0);
+    assert_eq!(window.app.now.volume, Some(volume - 5));
 }
 
 #[test]

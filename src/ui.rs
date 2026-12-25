@@ -18,6 +18,7 @@ mod pages;
 mod player;
 mod playing;
 mod top;
+mod wheel;
 mod widgets;
 
 use crate::api::{At, Chunk, Repeat, Source, Start, Tab};
@@ -210,12 +211,16 @@ pub(crate) struct Covers {
 }
 
 impl Covers {
+    /// Only if it doesn't have to be loaded.
+    fn ready(&mut self, url: &Text) -> Option<(egui::TextureId, egui::Vec2)> {
+        let Some(Cover::Ready(texture, used)) = self.known.get_mut(url) else { return None };
+        *used = self.frame;
+        Some((texture.id(), texture.resolution_vec2()))
+    }
+
     fn get(&mut self, engine: &Engine, url: &Text) -> Option<(egui::TextureId, egui::Vec2)> {
-        match self.known.get_mut(url) {
-            Some(Cover::Ready(texture, used)) => {
-                *used = self.frame;
-                Some((texture.id(), texture.resolution_vec2()))
-            }
+        match self.known.get(url) {
+            Some(Cover::Ready(..)) => self.ready(url),
             Some(Cover::Asked | Cover::Failed) => None,
             Some(Cover::Later(then)) if Instant::now() < *then => None,
             _ => {
@@ -262,6 +267,7 @@ pub struct App {
     heard: Vec<(Text, Lyrics)>,
     follow: lyrics::Follow,
     motion: motion::Motion,
+    wheel: wheel::Wheel,
     pub(crate) mini: mini::Mini,
     pub(crate) part: Part,
     /// Signing out was clicked once.
@@ -333,6 +339,7 @@ impl App {
             heard: Vec::new(),
             follow: Default::default(),
             motion: Default::default(),
+            wheel: Default::default(),
             mini: Default::default(),
             part: Part::General,
             leaving: false,
@@ -1261,6 +1268,7 @@ impl App {
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.covers.trim();
+        self.wheel.turn(&ctx);
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
             self.quit = true;
         }
@@ -1277,7 +1285,7 @@ impl App {
             Stage::Open if self.mini.on => {
                 self.search(&ctx);
                 self.start_waiting();
-                if !self.mini_words() {
+                if !self.mini.lines() {
                     self.follow = Default::default();
                 }
                 let mut acts = Vec::new();

@@ -139,6 +139,15 @@ impl eframe::App for Window {
                 Signal::Open | Signal::Quit => {}
             }
         }
+        if self.app.mini.on {
+            let screen = self.shared.window.borrow().as_ref().and_then(|window| window.current_monitor());
+            self.app.mini.screen = screen.map(|screen| {
+                let (at, size) = (screen.position(), screen.size());
+                let [x, y, width, height] = [at.x as f32, at.y as f32, size.width as f32, size.height as f32];
+                // In the same points as egui's position of the window.
+                egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, height)) / ctx.pixels_per_point()
+            });
+        }
         let title = self.app.window_title();
         if title != self.title {
             if let Some(window) = &*self.shared.window.borrow() {

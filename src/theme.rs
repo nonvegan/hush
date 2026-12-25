@@ -68,6 +68,8 @@ pub fn install(ctx: &egui::Context) {
         }
         ctx.set_fonts(fonts);
     }
+    // `ui::wheel` does that.
+    ctx.options_mut(|options| options.input_options.line_scroll_speed = 0.0);
     ctx.all_styles_mut(|style| {
         let p = if style.visuals.dark_mode { DARK } else { LIGHT };
         style.visuals = visuals(p, style.visuals.dark_mode);
