@@ -105,10 +105,20 @@ fn step(old: &Page, new: &Page, same: bool, column: bool) -> Option<Step> {
     }
 }
 
-/// One frame closer to `goal`, fast at first. Can turn around at any time without a jump.
-pub(super) fn nearer(ui: &Ui, now: f32, goal: f32) -> f32 {
-    let next = goal + (now - goal) * (-18.0 * ui.input(|i| i.stable_dt)).exp();
-    if (next - goal).abs() < 0.015 { goal } else { next }
+/// For what follows a click, for a cover that passes by, and for colours.
+pub(super) const QUICK: f32 = 18.0;
+pub(super) const CALM: f32 = 11.0;
+pub(super) const SLOW: f32 = 5.0;
+
+/// One frame closer to `goal`, fast at first. Can turn around at any time without a jump. Asks for
+/// the next frame until it is there.
+pub(super) fn nearer(ui: &Ui, now: f32, goal: f32, pace: f32) -> f32 {
+    if now == goal || unwanted() {
+        return goal;
+    }
+    ui.ctx().request_repaint();
+    let next = goal + (now - goal) * (-pace * ui.input(|i| i.stable_dt).min(0.1)).exp();
+    if (next - goal).abs() < 0.01 { goal } else { next }
 }
 
 /// Whether "Animation effects" is off in the settings of Windows. Asked for every step, so that

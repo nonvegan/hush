@@ -307,6 +307,76 @@ fn the_cover_of_the_small_window_grows_out_of_the_little_one_and_back() {
 }
 
 #[test]
+fn the_controls_of_the_small_window_are_there_while_the_pointer_is() {
+    let mut window = Window::open("mini-idle", |_| None);
+    let large = Rect::from_min_size(pos2(100.0, 60.0), vec2(1080.0, 720.0));
+    (window.info.outer_rect, window.info.inner_rect) = (Some(large), Some(large));
+    window.until("something plays", |a| a.now.track.is_some());
+    window.press(Key::P, Modifiers::NONE);
+    obey(&mut window);
+    window.frame(vec![Event::PointerGone]);
+    assert_eq!(window.app.mini.show.awake, 1.0, "at first they can be seen");
+    window.until("they go", |a| a.mini.show.awake == 0.0);
+    window.frame(vec![Event::PointerMoved(pos2(300.0, 30.0))]);
+    window.until("they come back", |a| a.mini.show.awake == 1.0);
+    window.run(Duration::from_millis(600));
+    assert_eq!(window.app.mini.show.awake, 1.0, "they stay under a pointer that rests");
+
+    // A click works right away, also before they can be seen.
+    window.frame(vec![Event::PointerGone]);
+    window.until("they go again", |a| a.mini.show.awake == 0.0);
+    let next = window.place(("mini", "Next")).center();
+    window.click(next.x, next.y);
+    window.until("the next song", |a| a.now.track.as_ref().is_some_and(|t| t.uri.ends_with("track5")));
+
+    // And the keyboard finds them.
+    window.frame(vec![Event::PointerGone]);
+    window.until("they go once more", |a| a.mini.show.awake == 0.0);
+    window.press(Key::Tab, Modifiers::NONE);
+    window.until("they come for the keyboard", |a| a.mini.show.awake == 1.0);
+}
+
+#[test]
+fn a_new_cover_pushes_the_old_one_out_of_the_small_window() {
+    let pictures = crate::mock::covers();
+    let mut turn = 0;
+    let mut window = Window::open("mini-slide", move |r| {
+        r.path.contains("i.scdn.co").then(|| {
+            turn += 1;
+            (200, vec![], pictures[turn % pictures.len()].clone())
+        })
+    });
+    let large = Rect::from_min_size(pos2(100.0, 60.0), vec2(1080.0, 720.0));
+    (window.info.outer_rect, window.info.inner_rect) = (Some(large), Some(large));
+    window.until("something plays", |a| a.now.track.is_some());
+    window.press(Key::P, Modifiers::NONE);
+    obey(&mut window);
+    window.run(Duration::from_millis(500));
+    let side = window.app.mini.show.side;
+    assert!(window.app.mini.show.before.is_none(), "the first cover just stands there");
+    // The next song has the same cover, the one after that another one.
+    window.press(Key::ArrowRight, Modifiers::COMMAND);
+    window.until("the next song", |a| a.now.track.as_ref().is_some_and(|t| t.uri.ends_with("track5")));
+    window.run(Duration::from_millis(100));
+    assert!(window.app.mini.show.before.is_none(), "the same cover stays");
+    window.press(Key::ArrowRight, Modifiers::COMMAND);
+    window.until("the old one goes", |a| a.mini.show.before.is_some());
+    assert!(!window.app.mini.show.back);
+    window.until("it is gone", |a| a.mini.show.before.is_none());
+    window.run(Duration::from_millis(300));
+    assert_ne!(window.app.mini.show.side, side, "the background follows");
+    window.press(Key::ArrowLeft, Modifiers::COMMAND);
+    window.until("it comes back", |a| a.mini.show.before.is_some());
+    assert!(window.app.mini.show.back, "from the other side");
+
+    // And then nothing is drawn all the time.
+    window.frame(vec![Event::PointerGone]);
+    window.run(Duration::from_millis(2500));
+    let rest = window.frame(vec![]);
+    assert!(rest >= Duration::from_millis(100), "{rest:?}");
+}
+
+#[test]
 fn the_small_window_comes_and_goes_and_shows_lyrics() {
     use egui::viewport::WindowLevel::{AlwaysOnTop, Normal};
     let mut window = Window::open("mini", |_| None);

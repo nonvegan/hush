@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -25,6 +26,8 @@ pub struct Mock {
     script: Arc<Mutex<Script>>,
     covers: Arc<Vec<Vec<u8>>>,
     delay: Duration,
+    /// The number of the song that plays.
+    song: Arc<AtomicUsize>,
 }
 
 const FIRST: [&str; 16] = [
@@ -191,6 +194,7 @@ impl Mock {
             script: Arc::new(Mutex::new(Box::new(|_| None))),
             covers: Arc::new(covers),
             delay,
+            song: Arc::new(AtomicUsize::new(4)),
         };
         let shared = mock.clone();
         thread::spawn(move || {
@@ -254,6 +258,7 @@ impl Mock {
             query.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('=')?.parse().ok()).unwrap_or(default)
         };
         let (limit, offset) = (number("limit", 20), number("offset", 0));
+        let song = self.song.load(Ordering::Relaxed);
         let page = |total: usize, make: &dyn Fn(usize) -> Value| {
             let items: Vec<_> = (offset..(offset + limit).min(total)).map(make).collect();
             json!({ "items": items, "total": total, "limit": limit, "offset": offset })
@@ -316,7 +321,7 @@ impl Mock {
             }),
             ["me", "player"] if request.method == "GET" => json!({
                 "device": { "id": "dev1", "name": "Living room", "type": "Speaker", "is_active": true, "volume_percent": 62 },
-                "repeat_state": "off", "shuffle_state": true, "is_playing": true, "progress_ms": 83_000, "item": track(4),
+                "repeat_state": "off", "shuffle_state": true, "is_playing": true, "progress_ms": 83_000, "item": track(song),
                 "context": { "uri": "spotify:playlist:playlist2" },
             }),
             ["me", "player", "devices"] => json!({ "devices": [
@@ -326,9 +331,17 @@ impl Mock {
                 { "id": "dev4", "name": "TV", "type": "TV", "is_active": false, "is_restricted": true },
             ] }),
             ["me", "player", "queue"] if request.method == "GET" => {
-                json!({ "currently_playing": track(4), "queue": (5..25).map(track).collect::<Vec<_>>() })
+                json!({ "currently_playing": track(song), "queue": (song + 1..song + 21).map(track).collect::<Vec<_>>() })
             }
             ["me", "library", "contains"] => json!([true]),
+            ["me", "player", "next"] => {
+                self.song.store(song + 1, Ordering::Relaxed);
+                return (204, vec![], vec![]);
+            }
+            ["me", "player", "previous"] => {
+                self.song.store(song.saturating_sub(1), Ordering::Relaxed);
+                return (204, vec![], vec![]);
+            }
             ["me", ..] if request.method != "GET" => return (204, vec![], vec![]),
             _ => {
                 return (

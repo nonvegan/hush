@@ -85,7 +85,10 @@ struct Window {
     /// The media keys. From the first song on, so that the start doesn't wait for them.
     #[cfg(windows)]
     media: Option<crate::media::Media>,
-    /// Asked for only once, also if it isn't there.
+    /// The buttons below the preview on the taskbar, from the first song on as well.
+    #[cfg(windows)]
+    buttons: Option<crate::taskbar::Buttons>,
+    /// Asked for only once, also if they aren't there.
     #[cfg(windows)]
     media_asked: bool,
 }
@@ -117,7 +120,14 @@ impl Window {
     fn media(&mut self) {
         if self.app.now.track.is_some() && !std::mem::replace(&mut self.media_asked, true) {
             let window = self.shared.window.borrow();
-            self.media = window.as_ref().and_then(|window| crate::media::Media::new(window, &self.bell));
+            if let Some(window) = window.as_ref() {
+                let (now, liked) = (&self.app.now, self.app.liked());
+                self.media = crate::media::Media::new(window, &self.bell);
+                self.buttons = crate::taskbar::Buttons::new(window, &self.bell, now, liked);
+            }
+        }
+        if let Some(buttons) = &mut self.buttons {
+            buttons.tell(&self.app.now, self.app.liked());
         }
         if let Some(media) = &mut self.media {
             media.tell(&self.app.now);
@@ -384,6 +394,8 @@ pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result
             round: false,
             #[cfg(windows)]
             media: None,
+            #[cfg(windows)]
+            buttons: None,
             #[cfg(windows)]
             media_asked: false,
         }))

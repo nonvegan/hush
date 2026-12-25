@@ -1842,6 +1842,7 @@ dependencies = [
  "aws-lc-rs",
  "eframe",
  "getrandom 0.4.4",
+ "hush-taskbar",
  "image-webp",
  "jpeg-encoder",
  "keyring",
@@ -1867,6 +1868,13 @@ version = "0.1.0"
 dependencies = [
  "hush",
  "uniffi",
+]
+
+[[package]]
+name = "hush-taskbar"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

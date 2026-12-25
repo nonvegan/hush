@@ -5,13 +5,15 @@ use super::motion;
 use super::widgets::{self, Art, Button};
 use super::{Act, App, Do, Stage, region};
 use crate::icons::{self, Icon};
+use crate::model::{Covers, Text, Track};
 use crate::theme::{self, Palette};
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::viewport::{ResizeDirection, WindowLevel};
 use eframe::egui::{
-    self, CursorIcon, Id, Key, Modifiers, PointerButton, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, ViewportCommand,
-    WidgetInfo, pos2, vec2,
+    self, Color32, CursorIcon, Id, Key, Modifiers, PointerButton, Pos2, Rect, Role, Sense, Stroke, Ui, UiBuilder, Vec2,
+    ViewportCommand, WidgetInfo, pos2, vec2,
 };
+use std::time::Instant;
 
 /// The height of the song with its controls.
 const STRIP: f32 = 104.0;
@@ -27,6 +29,13 @@ const EDGE: f32 = 5.0;
 const GAP: f32 = 20.0;
 /// How far lyrics slide while they appear.
 const WAY: f32 = 28.0;
+/// How long the controls stay after the pointer has left, and at first, in seconds.
+const LINGER: f64 = 0.4;
+const HELLO: f64 = 2.5;
+/// How long a new cover may take before the old one goes anyway, in seconds.
+const PATIENCE: f64 = 1.0;
+/// A new song this many seconds after "Previous" comes from the left.
+const RECENT: f64 = 4.0;
 /// The height of the taskbar, which the window should not grow behind.
 const TASKBAR: f32 = 48.0;
 
@@ -52,6 +61,29 @@ pub(crate) struct Mini {
     /// Where the large window was, and its size, while it didn't fill the screen.
     large: Option<(Pos2, Vec2)>,
     full: bool,
+    pub(super) show: Show,
+    /// When the song was skipped, and whether back.
+    skipped: Option<(Instant, bool)>,
+}
+
+/// What moves by itself.
+#[derive(Default)]
+pub(super) struct Show {
+    /// How much of the controls can be seen, from 0 to 1, and until when they stay.
+    pub awake: f32,
+    until: f64,
+    /// The song that is named, and how much of the name has appeared.
+    song: Option<Text>,
+    named: f32,
+    /// The cover that is shown, the one that it pushes away, and how far it has come.
+    cover: Option<Covers>,
+    pub before: Option<Option<Covers>>,
+    came: f32,
+    pub back: bool,
+    /// Since when the next cover is loading.
+    waits: Option<f64>,
+    /// The background as it is now.
+    pub side: Option<[f32; 3]>,
 }
 
 impl Default for Mini {
@@ -67,6 +99,8 @@ impl Default for Mini {
             corner: None,
             large: None,
             full: false,
+            show: Show::default(),
+            skipped: None,
         }
     }
 }
@@ -95,6 +129,7 @@ impl Mini {
     fn shrink(&mut self, ctx: &egui::Context) {
         let (outer, max) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().maximized));
         self.on = true;
+        self.show = Show { awake: 1.0, until: ctx.input(|i| i.time) + HELLO, ..Show::default() };
         self.full = max == Some(true);
         self.corner = self.corner.or(outer.map(|rect| rect.max - Vec2::splat(GAP)));
         let send = |command| ctx.send_viewport_cmd(command);
@@ -133,6 +168,11 @@ impl Mini {
         tips(ctx, true);
     }
 
+    /// A new song comes from the side that it was asked for.
+    pub fn skipped(&mut self, back: bool) {
+        self.skipped = Some((Instant::now(), back));
+    }
+
     /// Whether lyrics can be seen, also while they go.
     pub fn lines(&self) -> bool {
         self.on && self.words && self.tall()
@@ -166,14 +206,78 @@ impl Mini {
         let goal = if self.closing { 0.0 } else { 1.0 };
         // The window may need a moment to grow.
         if room && self.out != goal {
-            self.out = motion::nearer(ui, self.out, goal);
+            self.out = motion::nearer(ui, self.out, goal, motion::QUICK);
         }
         if self.closing && (self.out == 0.0 || !room) {
             self.fold(ui.ctx());
         }
-        if self.closing || self.out != 1.0 {
-            ui.ctx().request_repaint();
+    }
+
+    /// Whether the controls are wanted: while the pointer is here or the keyboard moves in them.
+    fn wake(&mut self, ui: &Ui, idle: bool) {
+        let show = &mut self.show;
+        let (now, here) = ui.input(|i| (i.time, i.pointer.hover_pos().is_some()));
+        if here || idle || ui.memory(|m| m.focused()).is_some() {
+            show.until = show.until.max(now + LINGER);
         }
+        let stay = show.until > now;
+        show.awake = motion::nearer(ui, show.awake, if stay { 1.0 } else { 0.0 }, motion::QUICK);
+        if stay {
+            ui.ctx().request_repaint_after_secs((show.until - now) as f32);
+        }
+    }
+
+    /// Follows the song: its name, its cover, and the colour of that.
+    fn follow(&mut self, ui: &Ui, track: Option<&Track>, last: f32, art: &mut Art<'_>) -> Palette {
+        let show = &mut self.show;
+        let now = ui.input(|i| i.time);
+        let (song, cover) = (track.map(|t| &t.uri), track.and_then(|t| t.cover.as_ref()));
+        if show.song.as_ref() != song {
+            // The first one just stands there.
+            (show.named, show.song) = (if show.song.is_none() { 1.0 } else { 0.0 }, song.cloned());
+        }
+        show.named = motion::nearer(ui, show.named, 1.0, motion::CALM);
+        if show.side.is_none() {
+            (show.cover, show.came) = (cover.cloned(), 1.0);
+        } else if show.cover.as_ref() == cover {
+            show.waits = None;
+        } else {
+            let since = *show.waits.get_or_insert(now);
+            // Not before there is something to see, or it would push the old one away with a grey square.
+            if cover.is_none_or(|cover| art.load(ui, last, cover)) || now - since > PATIENCE {
+                let skipped = self.skipped.take().filter(|(at, _)| at.elapsed().as_secs_f64() < RECENT);
+                show.back = skipped.is_some_and(|(_, back)| back);
+                show.before = Some(std::mem::replace(&mut show.cover, cover.cloned()));
+                (show.came, show.waits) = (0.0, None);
+            } else {
+                ui.ctx().request_repaint_after_secs(0.05);
+            }
+        }
+        show.came = motion::nearer(ui, show.came, 1.0, motion::CALM);
+        if show.came == 1.0 {
+            show.before = None;
+        }
+
+        let p = art.p;
+        let tone = show.cover.as_ref().and_then(|cover| art.covers.tone(cover));
+        // A cover that is still loading doesn't turn it grey in between.
+        let loading = show.cover.is_some() && tone.is_none();
+        let goal = match tone {
+            Some(tone) => theme::toned(p, ui.visuals().dark_mode, tone).side,
+            None => p.side,
+        };
+        let goal = [goal.r(), goal.g(), goal.b()].map(f32::from);
+        let side = match show.side {
+            Some(side) if loading => side,
+            Some(side) => std::array::from_fn(|i| {
+                // In steps that are small enough for the smallest difference.
+                motion::nearer(ui, side[i] / 25.0, goal[i] / 25.0, motion::SLOW) * 25.0
+            }),
+            None => goal,
+        };
+        show.side = Some(side);
+        let [r, g, b] = side.map(|part| part.round() as u8);
+        theme::on(p, Color32::from_rgb(r, g, b))
     }
 
     fn tall(&self) -> bool {
@@ -311,6 +415,10 @@ impl App {
         };
         let room = rest.height() >= WORTH;
         self.mini.step(ui, room);
+        self.mini.wake(ui, self.now.track.is_none());
+        let last = if room && !self.mini.words { rest.size().min_elem() } else { 68.0 };
+        let mut art = Art { covers: &mut self.covers, engine: &self.engine, p };
+        let p = self.mini.follow(ui, self.now.track.as_ref(), last, &mut art);
         let (out, words) = (self.mini.out, self.mini.words);
         ui.painter().rect_filled(window, 0.0, p.side);
         // The strip's own picture of the cover, which the large one grows out of.
@@ -369,7 +477,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn mini_poster(
         &mut self,
-        ui: &Ui,
+        ui: &mut Ui,
         rect: Rect,
         last: f32,
         radius: f32,
@@ -377,12 +485,21 @@ impl App {
         acts: &mut Vec<Act>,
         p: Palette,
     ) {
-        let Some(track) = &self.now.track else {
+        if self.now.track.is_none() {
             ui.painter().rect_filled(rect, radius, p.hover);
             return icons::mark(ui.painter(), rect.center(), rect.width() * 0.34, p.rail);
-        };
+        }
         let mut art = Art { covers: &mut self.covers, engine: &self.engine, p };
-        art.growing(ui, rect, last, track.cover.as_ref(), radius);
+        let show = &self.mini.show;
+        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+            let way = if show.back { -rect.width() } else { rect.width() };
+            let aside = |by: f32| rect.translate(vec2((way * by).round_to_pixels(ui.pixels_per_point()), 0.0));
+            if let Some(before) = &show.before {
+                art.growing(ui, aside(-show.came), last, before.as_ref(), radius);
+            }
+            art.growing(ui, aside(1.0 - show.came), last, show.cover.as_ref(), radius);
+        });
         let response = widgets::press(ui, rect, Id::unique("poster"));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         widgets::focus(ui, &response, p);
@@ -392,18 +509,33 @@ impl App {
     }
 
     /// The song, and the controls for it. Its words begin at `left`.
-    fn strip(&mut self, ui: &Ui, area: Rect, left: f32, acts: &mut Vec<Act>, p: Palette) {
+    fn strip(&mut self, ui: &mut Ui, area: Rect, left: f32, acts: &mut Vec<Act>, p: Palette) {
         let right = area.right() - 14.0;
         let y = area.top() + 66.0;
-        let (name, by) = (pos2(left, area.top() + 20.0), pos2(left, area.top() + 37.0));
+        // Without the controls the words move to the middle.
+        let (awake, named) = (self.mini.show.awake, self.mini.show.named);
+        let down = ((1.0 - awake) * 17.0).round_to_pixels(ui.pixels_per_point());
+        let (name, by) = (pos2(left, area.top() + 20.0 + down), pos2(left, area.top() + 37.0 + down));
         match &self.now.track {
             Some(track) => {
-                widgets::text(ui, name, &track.name, 13.5, 600.0, p.text, right - left);
-                widgets::text(ui, by, &track.by, 12.5, 400.0, p.dim, right - left);
+                widgets::text(ui, name, &track.name, 13.5, 600.0, p.text.gamma_multiply(named), right - left);
+                widgets::text(ui, by, &track.by, 12.5, 400.0, p.dim.gamma_multiply(named), right - left);
             }
             None => drop(widgets::text(ui, name, "Nothing is playing", 13.5, 550.0, p.dim, right - left)),
         }
 
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            ui.set_opacity(awake);
+            self.controls(ui, left, right, y, acts, p);
+        });
+        let rail = Rect::from_min_max(
+            pos2(area.left() + 12.0, area.bottom() - 13.0),
+            pos2(area.right() - 12.0, area.bottom() - 10.0),
+        );
+        self.seek(ui, rail, 5.0, acts, p);
+    }
+
+    fn controls(&self, ui: &Ui, left: f32, right: f32, y: f32, acts: &mut Vec<Act>, p: Palette) {
         // The arrows begin where the words do.
         let mut tap = |x: f32, icon, size, label, idle, on, act| {
             let button = Button { icon, size, label, on };
@@ -425,11 +557,6 @@ impl App {
         if widgets::round(ui, Id::unique("toggle"), pos2(left + 42.0, y), 30.0, icon, label, p).clicked() {
             acts.push(Act::Do(Do::Toggle));
         }
-        let rail = Rect::from_min_max(
-            pos2(area.left() + 12.0, area.bottom() - 13.0),
-            pos2(area.right() - 12.0, area.bottom() - 10.0),
-        );
-        self.seek(ui, rail, 5.0, acts, p);
     }
 }
 

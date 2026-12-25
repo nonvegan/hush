@@ -195,6 +195,8 @@ pub(crate) enum Do {
     Mute,
     Back,
     Forward,
+    /// Likes the song that plays, or no longer.
+    Save,
 }
 
 enum Cover {
@@ -202,7 +204,8 @@ enum Cover {
     Failed,
     /// Asked for again after this moment.
     Later(Instant),
-    Ready(TextureHandle, u64),
+    /// With the frame that used it last, and the colour that it leaves an impression of.
+    Ready(TextureHandle, u64, [u8; 3]),
 }
 
 #[derive(Default)]
@@ -214,9 +217,17 @@ pub(crate) struct Covers {
 impl Covers {
     /// Only if it doesn't have to be loaded.
     fn ready(&mut self, url: &Text) -> Option<(egui::TextureId, egui::Vec2)> {
-        let Some(Cover::Ready(texture, used)) = self.known.get_mut(url) else { return None };
+        let Some(Cover::Ready(texture, used, _)) = self.known.get_mut(url) else { return None };
         *used = self.frame;
         Some((texture.id(), texture.resolution_vec2()))
+    }
+
+    /// The colour of a cover of which any size is there.
+    fn tone(&self, cover: &crate::model::Covers) -> Option<[u8; 3]> {
+        [&cover.small, &cover.large, &cover.full].into_iter().find_map(|url| match self.known.get(url) {
+            Some(Cover::Ready(_, _, tone)) => Some(*tone),
+            _ => None,
+        })
     }
 
     fn get(&mut self, engine: &Engine, url: &Text) -> Option<(egui::TextureId, egui::Vec2)> {
@@ -236,7 +247,7 @@ impl Covers {
 
     fn trim(&mut self) {
         self.frame += 1;
-        let used = |c: &Cover| if let Cover::Ready(_, used) = c { Some(*used) } else { None };
+        let used = |c: &Cover| if let Cover::Ready(_, used, _) = c { Some(*used) } else { None };
         let mut ages: Vec<u64> = self.known.values().filter_map(used).collect();
         if ages.len() > MAX_COVERS {
             ages.sort_unstable();
@@ -521,7 +532,9 @@ impl App {
                 // Mipmaps keep covers clean when they are drawn much smaller than they are.
                 let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
                 let texture = ctx.load_texture("cover", image, options);
-                self.covers.known.insert(picture.url, Cover::Ready(texture, self.covers.frame));
+                self.covers
+                    .known
+                    .insert(picture.url, Cover::Ready(texture, self.covers.frame, theme::tone(&picture.rgb)));
             }
             Msg::PictureFailed(url, again) => {
                 let next = if again { Cover::Later(Instant::now() + COVER_PAUSE) } else { Cover::Failed };
@@ -841,13 +854,7 @@ impl App {
                     self.engine.send(Cmd::Enqueue(uri));
                     self.say("Added to the queue");
                 }
-                Act::Save(uri, saved) => {
-                    self.saved.insert(uri.clone(), saved);
-                    self.engine.load(Job::Save(uri, saved));
-                    if self.source() != Some(Source::Liked) {
-                        self.lists.remove(&Source::Liked);
-                    }
-                }
+                Act::Save(uri, saved) => self.save(uri, saved),
                 Act::Instead(page) => {
                     if let Page::List(source, _) = &page {
                         self.freshen(source);
@@ -880,15 +887,38 @@ impl App {
     }
 
     /// Shows the result right away and tells Spotify at the same time.
+    fn save(&mut self, uri: Text, saved: bool) {
+        self.saved.insert(uri.clone(), saved);
+        self.engine.load(Job::Save(uri, saved));
+        if self.source() != Some(Source::Liked) {
+            self.lists.remove(&Source::Liked);
+        }
+    }
+
+    /// Whether the song that plays is one of the liked ones.
+    pub(crate) fn liked(&self) -> bool {
+        self.now.track.as_ref().is_some_and(|t| self.saved.get(&t.uri) == Some(&true))
+    }
+
     pub(crate) fn act(&mut self, what: Do) {
         let cmd = match what {
+            Do::Save => {
+                if let Some(track) = self.now.track.as_ref().filter(|t| t.playable) {
+                    self.save(track.uri.clone(), !self.liked());
+                }
+                return;
+            }
             Do::Toggle => {
                 let playing = !self.now.playing;
                 self.now.set_playing(playing);
                 if playing { Cmd::Resume } else { Cmd::Pause }
             }
-            Do::Next => Cmd::Next,
+            Do::Next => {
+                self.mini.skipped(false);
+                Cmd::Next
+            }
             Do::Previous => {
+                self.mini.skipped(true);
                 self.now.move_to(0);
                 Cmd::Previous
             }
@@ -1230,9 +1260,8 @@ impl App {
             if !focused && hit(Modifiers::NONE, Key::ArrowLeft) {
                 self.act(Do::Seek(position.saturating_sub(5000)));
             }
-            if hit(Modifiers::NONE, Key::L) && track.playable {
-                let saved = self.saved.get(&track.uri).copied().unwrap_or(false);
-                self.run(ctx, vec![Act::Save(track.uri, !saved)]);
+            if hit(Modifiers::NONE, Key::L) {
+                self.act(Do::Save);
             }
         }
     }

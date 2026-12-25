@@ -1,0 +1,10 @@
+[package]
+name = "hush-taskbar"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "The buttons below the preview of a window on the Windows taskbar"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

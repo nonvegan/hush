@@ -50,6 +50,71 @@ pub const LIGHT: Palette = Palette {
     rail: grey(0xc4),
 };
 
+/// How bright a coloured background is, for each theme. Every grey of the palette can be read on it.
+const DEEP: f32 = 0.019;
+const PALE: f32 = 0.87;
+
+/// How bright a colour looks, from 0 to 1.
+fn light([r, g, b]: [f32; 3]) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// The main colour of a picture. Colours that are far apart aren't mixed, as that makes brown of everything.
+pub fn tone(rgb: &[u8]) -> [u8; 3] {
+    let pixels = rgb.as_chunks::<3>().0;
+    // Twelve kinds of colour, and grey: how much there is of each, and the sum of it.
+    let mut kinds = [(0.0_f32, [0.0_f32; 3]); 13];
+    for pixel in pixels.iter().step_by((pixels.len() / 4096).max(1)) {
+        let [r, g, b] = pixel.map(f32::from);
+        let most = r.max(g).max(b);
+        let range = most - r.min(g).min(b);
+        let (kind, weight) = if range < 24.0 {
+            // Grey only wins when there is hardly anything else.
+            (12, 1.0)
+        } else {
+            let hue = if most == r {
+                (g - b) / range
+            } else if most == g {
+                2.0 + (b - r) / range
+            } else {
+                4.0 + (r - g) / range
+            };
+            ((hue.rem_euclid(6.0) * 2.0) as usize % 12, range.sqrt())
+        };
+        kinds[kind].0 += weight;
+        for (sum, part) in kinds[kind].1.iter_mut().zip([r, g, b]) {
+            *sum += part * weight;
+        }
+    }
+    let (all, sum) = kinds.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default();
+    sum.map(|part| (part / all.max(1.0)).round() as u8)
+}
+
+/// The palette with its side in a quiet version of `tone`.
+pub fn toned(p: Palette, dark: bool, tone: [u8; 3]) -> Palette {
+    let linear = tone.map(|part| (f32::from(part) / 255.0).powf(2.2));
+    // Never quite as strong as the cover itself.
+    let most = linear[0].max(linear[1]).max(linear[2]) + 0.002;
+    let grey = if dark { 0.12 } else { 0.5 };
+    let soft = linear.map(|part| (part + grey * most) / (most * (1.0 + grey)));
+    let side = if dark {
+        let by = DEEP / light(soft);
+        soft.map(|part| part * by)
+    } else {
+        // As much of white as it takes.
+        let white = (PALE - light(soft)) / (1.0 - light(soft)).max(0.01);
+        soft.map(|part| part + (1.0 - part) * white.clamp(0.0, 1.0))
+    };
+    let [r, g, b] = side.map(|part| (part.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8);
+    on(p, Color32::from_rgb(r, g, b))
+}
+
+/// The palette on another background than its own.
+pub fn on(p: Palette, side: Color32) -> Palette {
+    let mix = |share: f32| side.lerp_to_gamma(p.text, share);
+    Palette { side, line: mix(0.1), hover: mix(0.09), chosen: mix(0.14), rail: mix(0.26), ..p }
+}
+
 pub fn palette(ui: &egui::Ui) -> Palette {
     if ui.visuals().dark_mode { DARK } else { LIGHT }
 }
@@ -199,5 +264,40 @@ pub fn clock(ms: u64) -> String {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
         format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How far apart two colours are, as the accessibility rules for web pages count it.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let of = |c: Color32| light([c.r(), c.g(), c.b()].map(|v| (f32::from(v) / 255.0).powf(2.2))) + 0.05;
+        of(a).max(of(b)) / of(a).min(of(b))
+    }
+
+    #[test]
+    fn words_can_be_read_on_the_colour_of_any_cover() {
+        for step in 0..9_u32.pow(3) {
+            let tone = [step % 9, step / 9 % 9, step / 81].map(|part| (part * 31) as u8);
+            for (p, dark) in [(DARK, true), (LIGHT, false)] {
+                let p = toned(p, dark, tone);
+                for (words, least) in [(p.text, 9.0), (p.dim, 5.0), (p.faint, 4.3)] {
+                    let found = contrast(words, p.side);
+                    assert!(found >= least, "{found} on {:?} for {tone:?}", p.side);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_main_colour_is_one_of_the_picture() {
+        let mut rgb = [120, 120, 120].repeat(900);
+        rgb.extend([20, 20, 220].repeat(60));
+        rgb.extend([220, 20, 20].repeat(100));
+        assert_eq!(tone(&rgb), [220, 20, 20]);
+        assert_eq!(tone(&[90, 90, 90].repeat(50)), [90, 90, 90]);
+        assert_eq!(tone(&[]), [0, 0, 0]);
     }
 }

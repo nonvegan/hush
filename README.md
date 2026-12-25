@@ -18,7 +18,9 @@ Your library, search, the queue and what is playing. No recommendations, no podc
 - **Your music first.** Home shows what you play most and what you played last, then your playlists and albums.
   Pin what you want at the top.
 - **Lyrics** that follow the song, if you turn them on.
-- **A small window** that stays on top of your other programs, with the song, its controls and, if you like, the lyrics.
+- **Buttons on the taskbar** of Windows: like, previous, play and next, below the preview of the window.
+- **A small window** that stays on top of your other programs, with the song and, if you like, the lyrics, in a quiet
+  colour from the cover. Its controls appear under the pointer.
 - **Plays anywhere.** Controls your phone, your speakers and the Spotify app. On a computer it can also play by itself,
   through [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own small player.
 - **Works from the keyboard**, and follows your light or dark theme.

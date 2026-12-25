@@ -220,7 +220,21 @@ pub struct Art<'a> {
     pub p: Palette,
 }
 
+/// The smallest picture that is still sharp at this width.
+fn sharp<'c>(ui: &Ui, cover: &'c model::Covers, width: f32) -> &'c model::Text {
+    match width * ui.pixels_per_point() {
+        ..=72.0 => &cover.small,
+        ..=360.0 => &cover.large,
+        _ => &cover.full,
+    }
+}
+
 impl Art<'_> {
+    /// Loads a cover for a width of `last`. True once there is something of it to see.
+    pub fn load(&mut self, ui: &Ui, last: f32, cover: &model::Covers) -> bool {
+        self.covers.get(self.engine, sharp(ui, cover, last)).is_some()
+    }
+
     /// Artists are round, everything else is square.
     pub fn draw(&mut self, ui: &Ui, rect: Rect, cover: Option<&model::Covers>, round: bool) {
         let radius = if round { rect.width() / 2.0 } else { (rect.width() / 14.0).clamp(4.0, 8.0) };
@@ -246,13 +260,7 @@ impl Art<'_> {
             let size = (rect.width() * 0.34).min(48.0);
             return icons::draw(ui.painter(), Icon::Album, rect.center(), size, self.p.faint, hollow(self.p));
         };
-        // The smallest picture that is still sharp here.
-        let pixels = last * ui.pixels_per_point();
-        let url = match pixels {
-            ..=72.0 => &cover.small,
-            ..=360.0 => &cover.large,
-            _ => &cover.full,
-        };
+        let url = sharp(ui, cover, last);
         // Until it is there, a smaller one that is already.
         let ready = self.covers.get(self.engine, url);
         match ready.or_else(|| self.covers.ready(&cover.large)).or_else(|| self.covers.ready(&cover.small)) {

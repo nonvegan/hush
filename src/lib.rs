@@ -27,6 +27,8 @@ mod icon;
 mod icons;
 #[cfg(all(feature = "desktop", any(windows, test)))]
 mod media;
+#[cfg(all(feature = "desktop", any(windows, test)))]
+mod taskbar;
 #[cfg(feature = "desktop")]
 mod theme;
 #[cfg(feature = "desktop")]
