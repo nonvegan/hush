@@ -32,6 +32,7 @@ use crate::secret::Place;
 use crate::soloist::{self, Status};
 use crate::startup;
 use crate::theme;
+use crate::update::{self, Updater};
 use eframe::egui::{self, Color32, Key, Modifiers, PointerButton, TextureHandle, Ui};
 use motion::Step;
 use std::collections::{HashMap, HashSet};
@@ -281,6 +282,9 @@ pub struct App {
     hidden: bool,
     /// Whether Hush starts with Windows. Asked when the settings open.
     pub(crate) autostart: bool,
+    pub(crate) updater: Updater,
+    /// Whether this copy of Hush can put a newer one in its place.
+    pub(crate) updates_itself: bool,
     /// The search whose results are on screen. Stays until the next results are here.
     pub(crate) shown: Text,
     /// The kind of results to show. All of them if there is none.
@@ -322,6 +326,9 @@ impl App {
             engine.resume(&config.client_id, !config.no_cache);
             Stage::Resuming
         };
+        let updater = engine.updater();
+        updater.clean();
+        updater.daily(config.updates);
         Self {
             engine,
             paths,
@@ -349,6 +356,8 @@ impl App {
             hasty: false,
             hidden: false,
             autostart: false,
+            updates_itself: update::possible(),
+            updater,
             shown: "".into(),
             tab: None,
             columns: 1,

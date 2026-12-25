@@ -4,7 +4,7 @@
 
 With lyrics turned off, only Spotify, always over HTTPS: `accounts.spotify.com`, `api.spotify.com`, `open.spotify.com`
 and its picture servers (`*.scdn.co`, `*.spotifycdn.com`). The list is fixed in `src/net.rs`, and redirects are not
-followed. There are no analytics, crash reports or update checks. Pictures, and the names of Spotify's own mixes (from
+followed. There are no analytics and no crash reports. Pictures, and the names of Spotify's own mixes (from
 `open.spotify.com`), are requested without your token.
 
 If you turn on lyrics, `lrclib.net` gets the name, artist, album and length of each song whose lyrics you open, and sees
@@ -14,6 +14,13 @@ Spotify publishes no checksum for it, so nothing but the secure connection shows
 
 On Windows, Hush tells the system the title, artist and album of what plays, because the media keys need that. Windows
 shows them next to its volume control and can show them on the lock screen, and other programs of yours can read them.
+
+Hush looks for a newer version only when you click "Check for updates", or if you turn on "Look for updates" in the
+settings: then it asks `github.com` after the start and once a day. GitHub sees your IP address and that it is Hush that
+asks, but nothing about you or your music. On Windows, "Update" downloads the installer from GitHub
+(`*.githubusercontent.com`) and compares it with the checksum in the same release before running it. That shows that the
+download is complete and is the released file. The files aren't signed, so you trust this project's GitHub account, just
+as when you download Hush yourself.
 
 ## What it can do with your account
 

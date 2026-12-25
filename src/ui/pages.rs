@@ -8,6 +8,7 @@ use crate::secret::{Place, Secret};
 use crate::soloist::{self, Status};
 use crate::startup;
 use crate::theme::{self, Palette};
+use crate::update::{self, State};
 use eframe::egui::{
     self, CentralPanel, Frame, Grid, Id, RichText, Role, ScrollArea, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
@@ -148,7 +149,7 @@ impl App {
                 |ui| {
                     ui.set_max_width(WIDTH + 40.0);
                     match self.part {
-                        Part::General => self.general(ui, p),
+                        Part::General => self.general(ui, acts, p),
                         Part::Computer => {
                             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                             self.player_settings(ui, acts, p);
@@ -161,7 +162,7 @@ impl App {
         });
     }
 
-    fn general(&mut self, ui: &mut Ui, p: Palette) {
+    fn general(&mut self, ui: &mut Ui, acts: &mut Vec<Act>, p: Palette) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
         widgets::text(ui, rect.left_center(), "Theme", 13.5, 500.0, p.text, 200.0);
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
@@ -203,13 +204,67 @@ impl App {
             self.config.lyrics = !self.config.lyrics;
             self.store();
         }
+        let words = "Asks GitHub after the start and once a day. GitHub sees your IP address, as any website does.";
+        if option(ui, "Look for updates", words, self.config.updates, p) {
+            self.config.updates = !self.config.updates;
+            self.store();
+            self.updater.daily(self.config.updates);
+        }
+        self.version(ui, acts, p);
+    }
+
+    /// Which Hush this is, and the way to a newer one.
+    fn version(&self, ui: &mut Ui, acts: &mut Vec<Act>, p: Palette) {
+        let state = self.updater.state();
+        let words = match &state {
+            State::Unasked => String::new(),
+            State::Asking => "Asking GitHub…".into(),
+            State::Latest => "This is the latest one.".into(),
+            State::Found(new) if self.updates_itself => format!("{new} is out. Updating restarts Hush."),
+            State::Found(new) => format!("{new} is out."),
+            State::Fetching(new) => format!("Downloading {new}…"),
+            State::Installing(new) => format!("Installing {new}. Hush restarts in a moment."),
+            State::Failed(why, _) => why.clone(),
+        };
+        let button = match &state {
+            State::Unasked | State::Latest => Some("Check for updates"),
+            State::Found(_) | State::Failed(_, Some(_)) if !self.updates_itself => Some("Open the download page"),
+            State::Found(_) => Some("Update"),
+            State::Failed(..) => Some("Try again"),
+            State::Asking | State::Fetching(_) | State::Installing(_) => None,
+        };
+        let room = button.map_or(0.0, |label| widgets::pill_width(ui, label) + 16.0);
+        let width = (ui.available_width() - room).min(480.0);
+        let words =
+            (!words.is_empty()).then(|| ui.painter().layout_job(theme::lines(&words, 12.5, 400.0, 17.0, width)));
+        let tall = words.as_ref().map_or(0.0, |words| words.size().y);
+        let size = vec2(ui.available_width(), if tall > 0.0 { tall + 44.0 } else { ROW });
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let first = if tall > 0.0 { rect.top() + 21.0 } else { rect.center().y };
+        let name = concat!("Hush ", env!("CARGO_PKG_VERSION"));
+        widgets::text(ui, pos2(rect.left(), first), name, 13.5, 500.0, p.text, width);
+        if let Some(words) = words {
+            ui.painter().galley(pos2(rect.left(), first + 11.0), words, p.dim);
+        }
+        let Some(label) = button else { return };
+        let at = pos2(rect.right() - widgets::pill_width(ui, label), rect.center().y);
+        if !widgets::pill(ui, Id::unique("update"), at, label, matches!(state, State::Found(_)), p).clicked() {
+            return;
+        }
+        match state {
+            State::Found(_) | State::Failed(_, Some(_)) if !self.updates_itself => {
+                acts.push(Act::Link(update::PAGE.into()));
+            }
+            State::Found(new) | State::Failed(_, Some(new)) => self.updater.install(new),
+            _ => self.updater.look(),
+        }
     }
 
     fn privacy(&mut self, ui: &mut Ui, p: Palette) {
         ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
         dim(
             ui,
-            "Hush talks only to Spotify, and to LRCLIB if you turn lyrics on. It has no analytics, no crash reports and no update check.",
+            "Hush talks only to Spotify, to LRCLIB if you turn lyrics on, and to GitHub when it looks for updates. It has no analytics and no crash reports.",
             p,
         );
         dim(

@@ -1,5 +1,6 @@
 //! The only door to the internet. Every request leaves through here, over HTTPS, without
-//! redirects or cookies, to a fixed set of Spotify hosts, and to LRCLIB if lyrics are on.
+//! redirects or cookies, to a fixed set of Spotify hosts, to LRCLIB if lyrics are on, and to GitHub
+//! if the user looks for updates.
 
 use crate::requests::Requests;
 use crate::secret::Secret;
@@ -14,10 +15,16 @@ pub const API: &str = "https://api.spotify.com/v1";
 /// Names what the API leaves out: Spotify's own playlists and mixes. Made for link previews.
 const PREVIEW: &str = "https://open.spotify.com/oembed?url=";
 const LYRICS: &str = "https://lrclib.net/api/get?";
+/// Only asked when looking for updates.
+const RELEASES: &str = "https://github.com/nonvegan/hush/releases";
 pub const ACCOUNTS: &str = "https://accounts.spotify.com";
 
 const JSON_LIMIT: u64 = 8 * 1024 * 1024;
 const IMAGE_LIMIT: u64 = 2 * 1024 * 1024;
+/// The installer has about 5 MB.
+const RELEASE_LIMIT: u64 = 64 * 1024 * 1024;
+/// How long it may take on a slow connection.
+const RELEASE_TIME: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -215,6 +222,42 @@ impl Net {
         }
     }
 
+    /// The version of the latest release, as GitHub writes it. Its page is only a redirect to that.
+    pub fn latest_release(&self) -> Result<String, Error> {
+        let to = self.leads_to(&format!("{RELEASES}/latest"))?;
+        let version = to.strip_prefix(RELEASES).and_then(|rest| rest.strip_prefix("/tag/v"));
+        version.map(str::to_owned).ok_or(Error::Unreadable)
+    }
+
+    /// A file of a release. GitHub keeps them on another server and says where.
+    pub fn release_file(&self, version: &str, name: &str) -> Result<Vec<u8>, Error> {
+        let url = self.leads_to(&format!("{RELEASES}/download/v{version}/{name}"))?;
+        if !release_allowed(&url) {
+            return Err(Error::Blocked);
+        }
+        let request = Request::builder().uri(self.route(&url)).body(()).map_err(|_| Error::Blocked)?;
+        let request = self.agent.configure_request(request).timeout_global(Some(RELEASE_TIME)).build();
+        let started = Instant::now();
+        let mut answer = self.noted("GET", &url, started, self.agent.run(request))?;
+        match answer.status().as_u16() {
+            200 => answer.body_mut().with_config().limit(RELEASE_LIMIT).read_to_vec().map_err(|_| Error::Offline),
+            code => Err(Error::Status(code, String::new())),
+        }
+    }
+
+    fn leads_to(&self, url: &str) -> Result<String, Error> {
+        let request = Request::builder().uri(self.route(url)).body(()).map_err(|_| Error::Blocked)?;
+        let started = Instant::now();
+        let answer = self.noted("GET", url, started, self.agent.run(request))?;
+        match answer.status().as_u16() {
+            302 => {
+                let to = answer.headers().get("location").and_then(|to| to.to_str().ok());
+                to.map(str::to_owned).ok_or(Error::Unreadable)
+            }
+            code => Err(Error::Status(code, String::new())),
+        }
+    }
+
     fn noted<B>(
         &self,
         method: &str,
@@ -313,12 +356,19 @@ fn retry_after(headers: &ureq::http::HeaderMap) -> Option<u64> {
 
 /// Cover art comes from Spotify's own image servers and nowhere else.
 pub fn image_allowed(url: &str) -> bool {
+    https_from(url, &[".scdn.co", ".spotifycdn.com"])
+}
+
+/// Where GitHub keeps the files of releases.
+fn release_allowed(url: &str) -> bool {
+    https_from(url, &[".githubusercontent.com"])
+}
+
+fn https_from(url: &str, hosts: &[&str]) -> bool {
     let Ok(uri) = url.parse::<Uri>() else { return false };
     let Some(authority) = uri.authority() else { return false };
     let host = authority.host();
-    uri.scheme_str() == Some("https")
-        && authority.as_str() == host
-        && (host.ends_with(".scdn.co") || host.ends_with(".spotifycdn.com"))
+    uri.scheme_str() == Some("https") && authority.as_str() == host && hosts.iter().any(|end| host.ends_with(end))
 }
 
 fn usual_server(url: &str) -> Option<String> {

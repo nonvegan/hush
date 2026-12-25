@@ -5,6 +5,7 @@ use super::widgets::{self, Button};
 use super::{Act, App, Do, Page};
 use crate::icons::{self, Icon};
 use crate::theme::Palette;
+use crate::update::State;
 use eframe::egui::{self, Align2, FontId, Frame, Id, Key, Rect, Ui, pos2, vec2};
 
 /// How wide the search field gets. Beyond that it would only be a long empty bar.
@@ -37,15 +38,19 @@ impl App {
         let (left, right) = (rect.left() + 156.0, rect.right() - 73.0);
         let field = Rect::from_min_max(pos2(left, y - 20.0), pos2(right.min(left + WIDEST), y + 20.0));
         self.search_field(ui, field, p);
+        let newer = matches!(self.updater.state(), State::Found(_));
         let settings = Button {
             icon: Icon::Settings,
             size: 17.0,
-            label: ctrl!("Settings (", ",)"),
+            label: if newer { "Settings: a new Hush is out" } else { ctrl!("Settings (", ",)") },
             on: self.view().page == Page::Settings,
         };
         let at = pos2(rect.right() - 41.0, y);
         if widgets::button(ui, Id::unique("settings"), at, &settings, p, p.back).clicked() {
             acts.push(Act::Open(Page::Settings));
+        }
+        if newer {
+            ui.painter().circle_filled(at + vec2(9.0, -9.0), 3.0, p.text);
         }
     }
 

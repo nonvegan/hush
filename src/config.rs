@@ -28,6 +28,8 @@ pub struct Config {
     pub quit_on_close: bool,
     /// Whether LRCLIB may be asked for lyrics. It isn't Spotify, so the user decides.
     pub lyrics: bool,
+    /// Asks GitHub for a newer Hush after the start and once a day.
+    pub updates: bool,
     /// Keeps no lists and covers for the next start.
     pub no_cache: bool,
     /// What the user keeps at the top of the home page, in this order.

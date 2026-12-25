@@ -526,6 +526,11 @@ impl Engine {
         self.pictures.drop_oldest(WAITING)
     }
 
+    #[cfg(feature = "desktop")]
+    pub fn updater(&self) -> crate::update::Updater {
+        crate::update::Updater::new(self.net.clone(), self.paths.cache.join("update"), self.out.wake.clone())
+    }
+
     pub fn covers(&self) -> CoverFiles {
         CoverFiles { cache: self.cache.clone(), net: self.net.clone() }
     }

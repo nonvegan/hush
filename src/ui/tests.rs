@@ -420,6 +420,31 @@ fn a_full_screen_window_comes_back_full() {
 }
 
 #[test]
+fn an_update_is_looked_for_only_when_asked_and_then_offered() {
+    let mut window = Window::open("update", |r| {
+        let to = "https://github.com/nonvegan/hush/releases/tag/v9.1.0";
+        r.path.starts_with("github.com").then(|| (302, vec![("Location".into(), to.into())], vec![]))
+    });
+    window.app.open(Page::Settings);
+    window.run(Duration::from_millis(100));
+    assert!(!window.app.config.updates, "off until somebody turns it on");
+    assert_eq!(window.app.updater.state(), crate::update::State::Unasked);
+    let button = window.place("update").center();
+    for pressed in [true, false] {
+        let press = Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        window.frame(vec![Event::PointerMoved(button), press]);
+    }
+    let found = |a: &App| matches!(a.updater.state(), crate::update::State::Found(new) if new.to_string() == "9.1.0");
+    window.until("the new version", found);
+    window.place("update");
+}
+
+#[test]
 fn a_step_of_the_wheel_moves_a_list_or_the_volume() {
     let mut window = Window::open("wheel", |_| None);
     window.app.open(Page::List(Source::Liked, None));

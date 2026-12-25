@@ -94,6 +94,12 @@ jobs:
           Check 'it updates' ((Run $setup '/S') -eq 0)
           Check 'an update keeps the choice' (-not (Get-ItemProperty $run).Hush)
 
+          # As Hush does it to update itself. -Wait would also wait for the Hush that it starts.
+          $update = Start-Process $setup '/S /restart' -PassThru
+          $null = $update.Handle
+          Check 'it updates from within Hush' ($update.WaitForExit(60000) -and $update.ExitCode -eq 0)
+          Check 'the new one quits' ((Run "$folder\Hush.exe" '--quit') -eq 0)
+
           # With this it doesn't move itself away first, so it can be waited for.
           Check 'it goes away' ((Run "$folder\Uninstall.exe" "/S _?=$folder") -eq 0)
           Check 'the program is gone' (-not (Test-Path "$folder\Hush.exe"))

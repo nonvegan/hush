@@ -57,6 +57,9 @@ Covers and other saved data are not part of the size. Other computers will give 
 The downloads aren't signed, so Windows and macOS warn the first time. On a Mac, open Hush once, then allow it in
 System Settings → Privacy & Security. Each release lists SHA-256 sums to compare with.
 
+For a newer version, click **Check for updates** in the settings. On Windows, Hush then updates itself. It can also look
+once a day, if you turn that on.
+
 The Windows version is the one in regular use. **Mac and Android are new and barely tested**, so please
 [report](../../issues) what doesn't work.
 
@@ -134,7 +137,7 @@ On a Mac it is `Cmd` instead of `Ctrl`. Right-click anything for more, such as "
 
 ## Privacy and security
 
-- Hush talks to Spotify over HTTPS, and to nobody else. If you turn on lyrics, [LRCLIB](https://lrclib.net) is asked for
+- Hush talks to Spotify over HTTPS, and to nobody else unless you let it. If you turn on lyrics, [LRCLIB](https://lrclib.net) is asked for
   the songs whose lyrics you open.
 - You sign in on Spotify's own page. Hush never sees your password.
 - The session is in the system's keychain. Lists and covers are kept encrypted, for at most 30 days.

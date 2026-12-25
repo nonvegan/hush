@@ -6,6 +6,7 @@ ManifestDPIAware true
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
+!include FileFunc.nsh
 !include LogicLib.nsh
 !include MUI2.nsh
 !include Sections.nsh
@@ -44,6 +45,20 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "Hush Setup"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" ""
 
+; Hush runs this installer with /restart when it updates itself.
+Var RESTART
+
+Function Restart
+    ${If} $RESTART == 1
+    ${AndIf} ${FileExists} "$INSTDIR\Hush.exe"
+        Exec '"$INSTDIR\Hush.exe"'
+    ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+    Call Restart
+FunctionEnd
+
 Section "Hush"
     SectionIn RO
     SetOutPath "$INSTDIR"
@@ -56,6 +71,7 @@ Section "Hush"
     ${OrIf} $0 != 0
         MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Hush is still running. Quit it, then try again." /SD IDCANCEL IDRETRY again
         Delete "$INSTDIR\Hush.new.exe"
+        Call Restart
         SetErrorLevel 1
         Quit
     ${EndIf}
@@ -67,6 +83,7 @@ Section "Hush"
     ${If} ${Errors}
         MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Windows doesn't let go of the old Hush.exe yet." /SD IDCANCEL IDRETRY again
         Delete "$INSTDIR\Hush.new.exe"
+        Call Restart
         SetErrorLevel 1
         Quit
     ${EndIf}
@@ -126,6 +143,12 @@ Section "-What wasn't chosen"
 SectionEnd
 
 Function .onInit
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/restart" $1
+    ${IfNot} ${Errors}
+        StrCpy $RESTART 1
+    ${EndIf}
     ; An update keeps what was chosen before.
     ${If} ${FileExists} "$INSTDIR\Hush.exe"
         ${IfNot} ${FileExists} "$DESKTOP\Hush.lnk"

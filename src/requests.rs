@@ -68,6 +68,8 @@ fn name(url: &str) -> String {
             ("https://accounts.spotify.com/", "sign-in"),
             ("https://open.spotify.com/", "playlist name"),
             ("https://lrclib.net/", "lyrics"),
+            ("https://github.com/", "update"),
+            ("https://release-assets.githubusercontent.com/", "update"),
         ];
         return kinds.iter().find(|(start, _)| url.starts_with(start)).map_or("cover art", |(_, kind)| kind).into();
     };

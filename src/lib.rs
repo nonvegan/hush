@@ -18,6 +18,8 @@ pub mod secret;
 pub mod soloist;
 #[cfg(feature = "desktop")]
 pub mod startup;
+#[cfg(feature = "desktop")]
+pub mod update;
 
 #[cfg(feature = "desktop")]
 mod icon;
