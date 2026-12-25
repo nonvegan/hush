@@ -120,6 +120,9 @@ Section "-What wasn't chosen"
     ${IfNot} ${SectionIsSelected} ${STARTUP}
         DeleteRegValue HKCU "${RUN}" "Hush"
     ${EndIf}
+    ; Windows keeps the pictures of programs and shortcuts. This asks it to look at them again.
+    System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x1005, w "$INSTDIR\Hush.exe", p 0)'
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
 SectionEnd
 
 Function .onInit
