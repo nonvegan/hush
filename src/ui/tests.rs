@@ -1584,38 +1584,38 @@ fn the_page_of_an_artist_has_their_songs_and_what_they_released() {
     let theirs = |t: &Track| t.artists.iter().any(|by| by.id == artist.id);
     assert!(list.slots.iter().all(|slot| matches!(slot, Some(Item::Track(t)) if theirs(t))));
     let total = |release| window.app.lists[&made(release)].total;
-    assert_eq!(Release::ALL.map(total), [Some(3), Some(27), Some(14), Some(0)]);
+    assert_eq!(Release::ALL.map(total), [Some(30), Some(3), Some(27), Some(0), Some(14)]);
 
-    // The keys go through the songs that are shown, and then through those that were played.
-    let heard = Source::Heard(artist.id.clone());
-    window.until("what was played", |a| a.lists.get(&heard).is_some_and(|l| l.total.is_some_and(|n| n > 0)));
-    window.frame(vec![]);
-    let played = window.app.lists[&heard].slots.len();
-    assert!(window.app.lists[&heard].slots.iter().all(|slot| matches!(slot, Some(Item::Track(t)) if theirs(t))));
-    let shown = played.min(TOP_SONGS);
+    // The keys stay among the songs that are shown.
     window.press(Key::End, Modifiers::NONE);
-    assert_eq!(window.selected(), Some(TOP_SONGS + shown - 1));
-    window.press(Key::Enter, Modifiers::NONE);
-    let last = window.app.lists[&heard].slots[shown - 1].clone();
-    assert!(matches!((last, &window.app.now.track), (Some(Item::Track(a)), Some(b)) if a.uri == b.uri));
+    assert_eq!(window.selected(), Some(TOP_SONGS - 1));
     let all = window.place(("all", "Songs")).center();
     window.click(all.x, all.y);
     window.frame(vec![]);
-    for _ in 0..9 {
-        window.press(Key::ArrowDown, Modifiers::NONE);
-    }
+    window.press(Key::End, Modifiers::NONE);
     assert_eq!(window.selected(), Some(8));
     window.press(Key::Enter, Modifiers::NONE);
     window.until("the song", |a| a.now.track.as_ref().is_some_and(theirs));
 
-    let all = window.place(("all", "Singles and EPs")).center();
+    // Everything of their own is one part, which can be narrowed down.
+    let forms: Vec<_> = window.app.lists[&made(Release::Own)].slots.iter().take(5).flatten().collect();
+    let forms = forms
+        .iter()
+        .map(|i| if let Item::Shelf(s) = i { s.form.unwrap().label() } else { panic!() })
+        .collect::<Vec<_>>();
+    assert_eq!(forms, ["Album", "Album", "Album", "Single", "EP"]);
+    let singles = window.place(("made", "Singles and EPs")).center();
+    window.click(singles.x, singles.y);
+    window.frame(vec![]);
+    assert_eq!(window.app.view().made, Release::Singles);
+    let all = window.place(("all", "Discography")).center();
     window.click(all.x, all.y);
     window.frame(vec![]);
     assert!(matches!(&window.app.view().page, Page::List(source, Some(_)) if *source == made(Release::Singles)));
     window.until("more singles", |a| loaded(a, &made(Release::Singles), 0..20));
-    // On the way back the songs are still open.
+    // The way back leads to the page as it was.
     window.app.act(Do::Back);
-    assert!(window.app.view().all);
+    assert!(window.app.view().all && window.app.view().made == Release::Singles);
 }
 
 /// The names of the artists that the user follows.

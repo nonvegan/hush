@@ -439,6 +439,7 @@ impl Mock {
                 // Every eleventh album is by the same artist.
                 let by = number_of(id);
                 let (total, first) = match query.split('&').find_map(|p| p.strip_prefix("include_groups=")) {
+                    Some("album,single,compilation") => (30, 0),
                     Some("album") => (3, 0),
                     Some("single") => (27, 3),
                     Some("appears_on") => (14, 30),
@@ -446,9 +447,9 @@ impl Mock {
                 };
                 page(total, &|i| {
                     let mut album = album(by + (first + i) * 11 + usize::from(first == 30));
-                    if first == 3 {
+                    if (3..30).contains(&(first + i)) {
                         album["album_type"] = "single".into();
-                        album["total_tracks"] = (if i % 4 == 1 { 5 } else { 1 }).into();
+                        album["total_tracks"] = (if (first + i) % 4 == 0 { 5 } else { 1 }).into();
                     }
                     album
                 })

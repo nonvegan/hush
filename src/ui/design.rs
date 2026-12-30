@@ -22,7 +22,7 @@ const SUGGESTED: [(&str, [u8; 3]); 7] = [
 ];
 /// Across a swatch, and from one to the next.
 const SWATCH: f32 = 20.0;
-const APART: f32 = 34.0;
+const APART: f32 = 28.0;
 /// Room for a colour as text.
 const FIELD: f32 = 92.0;
 
@@ -115,23 +115,15 @@ impl App {
             _ => None,
         };
         let mixing = own.is_some_and(|colour| self.mixing.on || suggested(colour).is_none());
-        let rect = settings::room(ui, if mixing { 150.0 } else { 108.0 }, p).shrink2(vec2(PAD, 0.0));
-        let name = match self.config.main {
-            Main::Plain => "Black and white",
-            Main::Cover => "From the cover",
-            Main::Own(_) if mixing => "Your own",
-            Main::Own(colour) => suggested(colour).unwrap_or_default(),
-        };
-        let first = rect.top() + 22.0;
-        widgets::text(ui, pos2(rect.left(), first), "Main colour", 13.5, 500.0, p.text, 200.0);
-        let wide = widgets::width(ui, name, 12.5);
-        widgets::text(ui, pos2(rect.right() - wide, first), name, 12.5, 400.0, p.dim, 200.0);
-        let words = "For the play button, the progress, and everything that is on.";
-        widgets::text(ui, pos2(rect.left(), first + 19.0), words, 12.5, 400.0, p.dim, rect.width());
+        let rect = settings::room(ui, if mixing { 90.0 } else { ROW }, p).shrink2(vec2(PAD, 0.0));
+        let y = rect.top() + ROW / 2.0;
+        widgets::text(ui, pos2(rect.left(), y), "Main colour", 13.5, 500.0, p.text, 200.0);
 
         let dark = ui.visuals().dark_mode;
-        // The first one is in line with the words above.
-        let mut at = pos2(rect.left() + SWATCH / 2.0, first + 53.0);
+        // All in one line with the words. The last one ends where the row does: plain, the suggestions,
+        // the cover, and the user's own.
+        let after = (SUGGESTED.len() + 2) as f32 * APART;
+        let mut at = pos2(rect.right() - SWATCH / 2.0 - after, y);
         let mut chosen = None;
         let plain = if dark { theme::DARK } else { theme::LIGHT }.main;
         if swatch(ui, at, "Black and white", self.config.main == Main::Plain, p, |ui, circle| {
@@ -173,7 +165,7 @@ impl App {
             self.store();
         }
         if let Some(colour) = own.filter(|_| mixing) {
-            self.mix(ui, Rect::from_min_max(pos2(rect.left(), at.y + 22.0), rect.max), colour, p);
+            self.mix(ui, Rect::from_min_max(pos2(rect.left(), y + 18.0), rect.max), colour, p);
         }
     }
 
@@ -181,10 +173,7 @@ impl App {
     fn mix(&mut self, ui: &mut Ui, area: Rect, colour: [u8; 3], p: Palette) {
         let y = area.top() + 17.0;
         let dark = ui.visuals().dark_mode;
-        let rail = Rect::from_min_max(
-            pos2(area.left(), y - 5.0),
-            pos2((area.right() - FIELD - 20.0).min(area.left() + 360.0), y + 5.0),
-        );
+        let rail = Rect::from_min_max(pos2(area.left(), y - 5.0), pos2(area.right() - FIELD - 20.0, y + 5.0));
         // Red is at both ends. The right one belongs to the last colour before it.
         let last = 0.985;
         let value = theme::hue(colour).min(last) / last;

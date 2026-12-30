@@ -1,17 +1,18 @@
 //! The page of an artist: a few songs, then everything they made or take part in.
 
 use super::cards::{all_of, grid, heading};
-use super::days::Line;
-use super::lists::{Header, SONG, STRIP, grouped, trouble};
-use super::widgets::Art;
+use super::lists::{EDGE, Header, SONG, STRIP, grouped, trouble};
+use super::widgets::{self, Art};
 use super::{Act, App, Page, TOP_SONGS};
 use crate::api::{Release, Source};
-use crate::model::{Named, Shelf, Text};
+use crate::model::{Named, Shelf};
 use crate::theme::Palette;
-use eframe::egui::{Id, Rect, ScrollArea, Sense, Ui, vec2};
+use eframe::egui::{Id, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 
 /// How far below the window a part may begin to be asked for already.
 const AHEAD: f32 = 200.0;
+/// What the releases of an artist can be narrowed down to.
+const KINDS: [Release; 3] = [Release::Albums, Release::Singles, Release::Compilations];
 
 impl App {
     /// For pictures.
@@ -57,33 +58,13 @@ impl App {
                 None => 0.0,
             };
             self.songs_of(ui, &songs, &mut again, acts, p);
-            self.heard_of(ui, &artist.id, acts, p);
-            for release in Release::ALL {
-                let source = made(release);
-                if ui.cursor().top() < ui.clip_rect().bottom() + AHEAD {
-                    self.want(&source, 0..1);
-                }
-                let list = self.lists.get(&source);
-                if let Some(error) = list.and_then(|l| l.failed.clone()) {
-                    heading(ui, release.label(), None, p);
-                    if trouble(ui, &error.to_string(), error.pause(0).is_some(), p) {
-                        again = Some(source);
-                    }
-                    // The others would only say the same.
+            for part in [Release::Own, Release::Guest] {
+                let (failed, retry) = self.releases(ui, artist, part, shelf, acts, p);
+                again = again.take().or(retry);
+                // The other would only say the same.
+                if failed {
                     break;
                 }
-                match list.and_then(|l| l.total) {
-                    Some(0) => continue,
-                    Some(total) => {
-                        let more = total > grid(room.x).0;
-                        if heading(ui, release.label(), more.then(|| all_of(total)).as_deref(), p) {
-                            acts.push(Act::Open(Page::List(source.clone(), Some(shelf.clone()))));
-                        }
-                    }
-                    // Without a name, because it goes away again if there is nothing.
-                    None => drop(heading(ui, "", None, p)),
-                }
-                self.shelf_row(ui, &source, acts, p);
             }
             ui.add_space(8.0);
             height
@@ -102,19 +83,65 @@ impl App {
         }
     }
 
-    /// What the user played of them, without a word if that is nothing.
-    fn heard_of(&mut self, ui: &mut Ui, artist: &Text, acts: &mut Vec<Act>, p: Palette) {
-        let source = Source::Heard(artist.clone());
-        self.want(&source, 0..1);
-        let Some(total) = self.lists.get(&source).and_then(|l| l.total).filter(|total| *total > 0) else { return };
-        heading(ui, "You played lately", None, p);
-        let first = self.lines.len();
-        let count = self.top_songs(ui, &source, total, first, false, acts, p);
-        self.lines.extend((0..count).map(|index| Line::Song(source.clone(), index)));
+    /// A row of releases, asked for when it comes into view. Those of their own can be narrowed down.
+    /// Returns whether Spotify refused them, and what to ask for again.
+    fn releases(
+        &mut self,
+        ui: &mut Ui,
+        artist: &Named,
+        part: Release,
+        shelf: &Shelf,
+        acts: &mut Vec<Act>,
+        p: Palette,
+    ) -> (bool, Option<Source>) {
+        let made = |release| Source::Releases(artist.id.clone(), release);
+        let own = part == Release::Own;
+        let chosen = if own { self.view().made } else { part };
+        if ui.cursor().top() < ui.clip_rect().bottom() + AHEAD {
+            self.want(&made(chosen), 0..1);
+            for release in KINDS.into_iter().filter(|_| own) {
+                self.want(&made(release), 0..1);
+            }
+        }
+        let total = |app: &Self, release| app.lists.get(&made(release)).and_then(|l| l.total);
+        let source = made(chosen);
+        let failed = self.lists.get(&source).and_then(|l| l.failed.clone());
+        match total(self, chosen).filter(|_| failed.is_none()) {
+            Some(0) if chosen == part => return (false, None),
+            Some(total) => {
+                let more = total > grid(ui.available_width()).0;
+                if heading(ui, part.label(), more.then(|| all_of(total)).as_deref(), p) {
+                    acts.push(Act::Open(Page::List(source.clone(), Some(shelf.clone()))));
+                }
+            }
+            // Without a name, because it goes away again if there is nothing.
+            None if failed.is_none() && chosen == part => drop(heading(ui, "", None, p)),
+            None => drop(heading(ui, part.label(), None, p)),
+        }
+        if own {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+            let mut x = rect.left() + EDGE + 4.0;
+            for release in std::iter::once(Release::Own).chain(KINDS) {
+                if release != chosen && total(self, release).is_none_or(|total| total == 0) {
+                    continue;
+                }
+                let label = if release == Release::Own { "All" } else { release.label() };
+                let id = Id::unique(("made", label));
+                let pill = widgets::pill(ui, id, pos2(x, rect.top() + 17.0), label, release == chosen, p);
+                if pill.clicked() {
+                    acts.push(Act::Made(release));
+                }
+                x = pill.rect.right() + 8.0;
+            }
+        }
+        if let Some(error) = failed {
+            return (true, trouble(ui, &error.to_string(), error.pause(0).is_some(), p).then_some(source));
+        }
+        self.shelf_row(ui, &source, acts, p);
+        (false, None)
     }
 
     fn songs_of(&mut self, ui: &mut Ui, songs: &Source, again: &mut Option<Source>, acts: &mut Vec<Act>, p: Palette) {
-        self.lines.clear();
         let Some(list) = self.lists.get(songs) else { return };
         if let Some(error) = &list.failed {
             heading(ui, "Songs", None, p);
@@ -133,8 +160,7 @@ impl App {
                 if heading(ui, "Songs", (more && total > TOP_SONGS).then_some(&*words), p) {
                     acts.push(Act::Songs(!all));
                 }
-                self.tops = self.top_songs(ui, songs, total, 0, false, acts, p);
-                self.lines = (0..self.tops).map(|index| Line::Song(songs.clone(), index)).collect();
+                self.top_songs(ui, songs, total, false, acts, p);
             }
             // Keeps the room, so that nothing below it jumps.
             None => {

@@ -303,7 +303,7 @@ impl<'a> Header<'a> {
         let unit = match source {
             Source::Albums => "album",
             Source::Playlists => "playlist",
-            Source::Releases(_, Release::Singles) => "release",
+            Source::Releases(_, Release::Own | Release::Singles) => "release",
             Source::Releases(..) => "album",
             Source::TopArtists | Source::Following => "artist",
             _ => "song",
@@ -548,8 +548,7 @@ impl Show {
         Self {
             cover: !on_album,
             album: !on_album && width >= if played { 780.0 } else { 600.0 },
-            added: matches!(source, Source::Liked | Source::Playlist(_)) && width >= 780.0
-                || (played || matches!(source, Source::Heard(_))) && width >= 520.0,
+            added: matches!(source, Source::Liked | Source::Playlist(_)) && width >= 780.0 || played && width >= 520.0,
             played,
         }
     }

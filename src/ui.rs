@@ -158,11 +158,13 @@ pub(crate) struct View {
     pub selected: Option<usize>,
     /// Shows all the songs it has, not just the first few.
     pub all: bool,
+    /// Which releases of an artist it shows.
+    pub made: Release,
 }
 
 impl View {
     pub fn of(page: Page) -> Self {
-        Self { page, selected: None, all: false }
+        Self { page, selected: None, all: false, made: Release::Own }
     }
 }
 
@@ -191,6 +193,8 @@ pub(crate) enum Act {
     Select(usize),
     /// Shows all songs on the page of an artist, or only the first few.
     Songs(bool),
+    /// Shows these releases on the page of an artist.
+    Made(Release),
     /// Shows the songs of a group that were played, or hides them again.
     Unfold(days::Name),
     Enqueue(Text),
@@ -766,12 +770,6 @@ impl App {
             self.engine.load(Job::Chunk(chunk.source.clone(), end));
         }
         let library = chunk.source == Source::Playlists;
-        if chunk.source == Source::Played {
-            // They are made from it.
-            for (_, list) in self.lists.iter_mut().filter(|(source, _)| matches!(source, Source::Heard(_))) {
-                list.renew();
-            }
-        }
         let list = self.lists.entry(chunk.source).or_default();
         list.failed = None;
         list.hold = None;
@@ -994,6 +992,10 @@ impl App {
                     let at = self.at;
                     self.views[at].all = all;
                     self.views[at].selected = None;
+                }
+                Act::Made(release) => {
+                    let at = self.at;
+                    self.views[at].made = release;
                 }
                 Act::Unfold(name) => {
                     if !self.unfolded.remove(&name) {
@@ -1290,12 +1292,16 @@ impl App {
         let focused = ctx.memory(|m| m.focused()).is_some();
         if let Some(source) = self.source().filter(|_| searching || !focused) {
             let mut last = self.lists.get(&source).map_or(0, |l| l.slots.len()).saturating_sub(1);
-            if self.view().page == Page::Search && self.tab.is_none() {
+            // Pages with a few songs among other things.
+            if match &self.view().page {
+                Page::Search => self.tab.is_none(),
+                page => matches!(page, Page::List(Source::Artist(_), _)),
+            } {
                 last = last.min(self.tops.max(1) - 1);
             }
-            // There the songs come from more than one list.
-            let mixed = matches!(source, Source::Recent | Source::Artist(_));
-            if mixed {
+            // There the songs are part of groups.
+            let days = source == Source::Recent;
+            if days {
                 last = self.lines.len().saturating_sub(1);
             }
             let columns = self.columns;
@@ -1349,7 +1355,7 @@ impl App {
             if (searching || selected.is_some()) && hit(Modifiers::NONE, Key::Enter) {
                 if searching && !self.settled() {
                     self.hasty = true;
-                } else if mixed {
+                } else if days {
                     match self.lines.get(row).cloned() {
                         Some(days::Line::Group(name)) => self.run(ctx, vec![Act::Unfold(name)]),
                         Some(days::Line::Song(source, index)) => self.play(&source, index),
@@ -1360,9 +1366,9 @@ impl App {
                 }
             }
             if !typing && !focused {
-                let (source, at) = match selected.and_then(|row| self.lines.get(row)).filter(|_| mixed) {
+                let (source, at) = match selected.and_then(|row| self.lines.get(row)).filter(|_| days) {
                     Some(days::Line::Song(source, index)) => (source, Some(*index)),
-                    _ => (&source, selected.filter(|_| !mixed)),
+                    _ => (&source, selected.filter(|_| !days)),
                 };
                 let chosen = match self.lists.get(source).and_then(|l| l.slots.get(at?)) {
                     Some(Some(Item::Track(t))) if t.playable => Some(t.uri.clone()),

@@ -2,7 +2,7 @@
 
 use super::edit::{Own, own_menu};
 use super::lists::{
-    EDGE, INSET, LOADING, Row, SONG, Show, Spot, count as count_of, grouped, menu, note, song, trouble, waiting,
+    EDGE, INSET, LOADING, Row, SONG, Show, count as count_of, grouped, menu, note, song, trouble, waiting,
 };
 use super::motion;
 use super::widgets::{self, Art};
@@ -10,7 +10,7 @@ use super::{Act, App, Do, Page, TOP_SONGS, shelf_page};
 use crate::api::{Release, Source, Tab};
 use crate::engine::Playing;
 use crate::icons::{self, Icon};
-use crate::model::{Item, Kind, Named, Shelf, Text, Track};
+use crate::model::{Form, Item, Kind, Named, Shelf, Text, Track};
 use crate::net::Error;
 use crate::theme::{self, Palette};
 use eframe::egui::epaint::Shadow;
@@ -69,20 +69,17 @@ impl About {
     pub fn of(source: &Source) -> Self {
         match source {
             Source::Recent => Self::Kind,
-            Source::Releases(_, Release::Albums | Release::Singles | Release::Compilations) => Self::Year,
+            Source::Releases(_, Release::Guest) => Self::Usual,
+            Source::Releases(..) => Self::Year,
             _ => Self::Usual,
         }
     }
 }
 
-/// Spotify counts EPs among the singles. This is where it draws the line itself.
-const EP: std::ops::RangeInclusive<usize> = 4..=6;
-
-/// `2025`, and for something short in between also what it is.
+/// `2025 · Album`
 fn year(shelf: &Shelf) -> String {
     let year = shelf.detail.rsplit(" · ").next().filter(|year| year.len() == 4 && year.parse::<u16>().is_ok());
-    let ep = shelf.count.is_some_and(|songs| EP.contains(&songs)).then_some("EP");
-    year.into_iter().chain(ep).collect::<Vec<_>>().join(" · ")
+    year.into_iter().chain(shelf.form.map(Form::label)).collect::<Vec<_>>().join(" · ")
 }
 
 /// Returns true when it is opened.
@@ -659,46 +656,42 @@ impl App {
                 }
                 // While the search field has the cursor, Enter plays the first song.
                 let enter = selected.is_none() && settled && ui.ctx().text_edit_focused();
-                self.tops = self.top_songs(ui, &songs, total, 0, enter, acts, p);
+                self.top_songs(ui, &songs, total, enter, acts, p);
             }
             ui.add_space(8.0);
         });
     }
 
-    /// The first few songs of a list, and how many that are. The keyboard counts them from `first` on.
-    /// With `enter`, the first one says that Enter plays it.
-    #[allow(clippy::too_many_arguments)]
+    /// The first few songs of a list. With `enter`, the first one says that Enter plays it.
     pub(super) fn top_songs(
         &mut self,
         ui: &mut Ui,
         songs: &Source,
         total: usize,
-        first: usize,
         enter: bool,
         acts: &mut Vec<Act>,
         p: Palette,
-    ) -> usize {
+    ) {
         let selected = self.view().selected;
         let current = self.now.track.as_ref().map(|t| &t.uri);
-        let all = self.view().all && first == 0;
+        let all = self.view().all;
         let mut art = Art { covers: &mut self.covers, engine: &self.engine, p };
         let columns = if ui.available_width() >= PAIR && total > TOP_SONGS { 2 } else { 1 };
         let tall = if all { total.div_ceil(columns) } else { TOP_SONGS };
         let size = vec2(ui.available_width() / columns as f32, SONG);
         let show = Show::fitting(size.x, songs);
-        let tops = total.min(columns * tall);
-        let rows = tops.min(tall);
+        self.tops = total.min(columns * tall);
+        let rows = self.tops.min(tall);
         let (area, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * SONG + AIR - 8.0), Sense::hover());
-        for index in 0..tops {
+        for index in 0..self.tops {
             // Down the first column, then down the second.
             let (x, y) = ((index / tall) as f32 * size.x, (index % tall) as f32 * SONG);
             let rect = Rect::from_min_size(area.min + vec2(x, y), size);
             let Some(Some(Item::Track(track))) = self.lists.get(songs).and_then(|l| l.slots.get(index)) else {
                 continue;
             };
-            let line = first + index;
-            if selected == Some(line) && std::mem::take(&mut self.reveal) {
+            if selected == Some(index) && std::mem::take(&mut self.reveal) {
                 // With room for what covers the top of a page.
                 ui.scroll_to_rect(rect.expand2(vec2(0.0, SONG)), None);
             }
@@ -708,8 +701,8 @@ impl App {
             let row = Row {
                 source: songs,
                 index,
-                spot: (first > 0).then(|| Spot { line, number: index + 1, time: track.added.to_string() }),
-                chosen: selected == Some(line),
+                spot: None,
+                chosen: selected == Some(index),
                 current: current == Some(&track.uri),
                 playing: self.now.playing,
                 saved: self.saved.get(&track.uri).copied(),
@@ -719,8 +712,7 @@ impl App {
                 list: None,
                 show,
             };
-            song(ui, rect.shrink2(vec2(INSET, 0.0)), Id::unique(("top-song", line)), track, &row, &mut art, acts);
+            song(ui, rect.shrink2(vec2(INSET, 0.0)), Id::unique(("top-song", index)), track, &row, &mut art, acts);
         }
-        tops
     }
 }

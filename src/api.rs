@@ -39,18 +39,21 @@ const FOLLOWED: usize = 20;
 /// What an artist has made, in the groups that Spotify knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Release {
+    /// All of their own. Spotify lists the albums first.
+    Own,
     Albums,
     Singles,
+    Compilations,
     /// Albums of others, with a song or more by the artist.
     Guest,
-    Compilations,
 }
 
 impl Release {
-    pub const ALL: [Self; 4] = [Self::Albums, Self::Singles, Self::Guest, Self::Compilations];
+    pub const ALL: [Self; 5] = [Self::Own, Self::Albums, Self::Singles, Self::Compilations, Self::Guest];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Own => "Discography",
             Self::Albums => "Albums",
             Self::Singles => "Singles and EPs",
             Self::Guest => "Appears on",
@@ -60,6 +63,7 @@ impl Release {
 
     fn word(self) -> &'static str {
         match self {
+            Self::Own => "album,single,compilation",
             Self::Albums => "album",
             Self::Singles => "single",
             Self::Guest => "appears_on",
@@ -89,8 +93,6 @@ pub enum Source {
     /// A few songs of an artist, and the page that shows them with everything else.
     Artist(Named),
     Releases(Text, Release),
-    /// The songs of an artist that were played most lately, from what is remembered.
-    Heard(Text),
     /// The artists that the user follows, by name.
     Following,
     Search(Text, Tab),
@@ -101,7 +103,7 @@ impl Source {
     pub fn page(&self) -> usize {
         match self {
             Self::Playlist(_) => 100,
-            Self::Artist(_) | Self::Releases(..) | Self::Heard(_) | Self::Search(..) => 10,
+            Self::Artist(_) | Self::Releases(..) | Self::Search(..) => 10,
             // Always all of it, put together from what Spotify tells and what is remembered.
             Self::Recent | Self::Often | Self::Played => recent::SONGS,
             Self::Following => 50 * FOLLOWED,
@@ -111,7 +113,7 @@ impl Source {
 
     /// Whether it may be kept for the next start. Searches and what comes next may not.
     pub fn lasting(&self) -> bool {
-        !matches!(self, Self::Queue | Self::Search(..) | Self::Heard(_))
+        !matches!(self, Self::Queue | Self::Search(..))
     }
 
     /// The URI to play a list by, for the kinds Spotify accepts as a whole.
@@ -422,11 +424,6 @@ impl Api {
                     song.artists.iter().any(|by| by.id == artist.id) && names.insert(song.name.to_lowercase())
                 });
                 let songs: Vec<_> = songs.map(Item::Track).collect();
-                one(songs.len(), songs)
-            }
-            Source::Heard(id) => {
-                let diary = self.diary.lock().unwrap_or_else(|e| e.into_inner());
-                let songs: Vec<_> = recent::heard(&diary, id).into_iter().take(limit).map(Item::Track).collect();
                 one(songs.len(), songs)
             }
             Source::Following => {

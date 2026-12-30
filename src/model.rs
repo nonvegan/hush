@@ -51,6 +51,25 @@ pub enum Kind {
     Liked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Form {
+    Album,
+    Single,
+    Ep,
+    Compilation,
+}
+
+impl Form {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Album => "Album",
+            Self::Single => "Single",
+            Self::Ep => "EP",
+            Self::Compilation => "Compilation",
+        }
+    }
+}
+
 /// An album, artist or playlist: something to open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shelf {
@@ -67,6 +86,9 @@ pub struct Shelf {
     /// Others may change it too.
     #[serde(skip)]
     pub shared: bool,
+    /// What kind of album it is.
+    #[serde(default)]
+    pub form: Option<Form>,
 }
 
 impl Shelf {
@@ -82,6 +104,7 @@ impl Shelf {
             count: None,
             owner: None,
             shared: false,
+            form: None,
         }
     }
 
@@ -324,6 +347,14 @@ impl RawAlbum {
         let (by, line) = people(self.artists);
         let year = self.release_date.get(..4).unwrap_or_default();
         let detail: Vec<_> = [&*line, year].into_iter().filter(|s| !s.is_empty()).collect();
+        let form = match (&*self.album_type, self.total_tracks) {
+            ("album", _) => Some(Form::Album),
+            ("compilation", _) => Some(Form::Compilation),
+            // Spotify lists EPs among the singles. This is where it draws the line itself.
+            ("single", Some(4..)) => Some(Form::Ep),
+            ("single", _) => Some(Form::Single),
+            _ => None,
+        };
         Some(Shelf {
             kind: Kind::Album,
             id: id(self.id)?,
@@ -334,6 +365,7 @@ impl RawAlbum {
             count: self.total_tracks,
             owner: None,
             shared: false,
+            form,
         })
     }
 }
@@ -350,6 +382,7 @@ impl RawArtist {
             count: None,
             owner: None,
             shared: false,
+            form: None,
         })
     }
 }
@@ -366,6 +399,7 @@ impl RawPlaylist {
             count: self.items.total.or(self.tracks.total),
             owner: (!self.owner.id.is_empty()).then(|| self.owner.id.into()),
             shared: self.collaborative,
+            form: None,
         })
     }
 }

@@ -355,6 +355,7 @@ pub(crate) fn album_page(album: &Named, cover: Option<crate::model::Covers>, by:
         count: None,
         owner: None,
         shared: false,
+        form: None,
     };
     Page::List(Source::Album(album.id.clone()), Some(shelf))
 }
@@ -370,6 +371,7 @@ pub(crate) fn artist_page(artist: &Named) -> Page {
         count: None,
         owner: None,
         shared: false,
+        form: None,
     };
     Page::List(Source::Artist(artist.clone()), Some(shelf))
 }

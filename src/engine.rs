@@ -771,7 +771,7 @@ fn load(api: &Arc<Api>, job: Job, out: &Out, cache: &Cache) {
                     out.tell(api, Msg::Chunk(Chunk { source: source.clone(), offset, total, items, old: true }));
                 }
             }
-            if matches!(source, Source::Recent | Source::Played | Source::Heard(_)) {
+            if matches!(source, Source::Recent | Source::Played) {
                 recall(api, cache);
             }
             match api.chunk(&source, offset) {

@@ -85,21 +85,6 @@ pub fn lengthen(plays: &[Play], known: &[Track], now: u64) -> Vec<Track> {
     new.chain(old).take(SONGS).map(|t| Track { added: ago(t.at, now).into(), ..t }).collect()
 }
 
-/// The songs of an artist, those played most first, and with how often that was.
-pub fn heard(diary: &[Track], artist: &str) -> Vec<Track> {
-    let mut songs: Vec<(usize, &Track)> = Vec::new();
-    for track in diary.iter().filter(|t| t.playable && t.artists.iter().any(|by| *by.id == *artist)) {
-        match songs.iter_mut().find(|(_, song)| song.uri == track.uri) {
-            Some((times, _)) => *times += 1,
-            None => songs.push((1, track)),
-        }
-    }
-    // Among equals the latest stays first.
-    songs.sort_by_key(|(times, _)| std::cmp::Reverse(*times));
-    let often = |times| if times == 1 { "once".into() } else { format!("{times} times").into() };
-    songs.into_iter().map(|(times, song)| Track { added: often(times), from: None, ..song.clone() }).collect()
-}
-
 /// `plays` has the latest first. `found` are the names that were just looked up. The places come
 /// first, and then the albums of songs that were played from somewhere without a name.
 pub fn gather(plays: &[Play], known: &[Recent], found: &HashMap<Text, Shelf>, now: u64) -> Vec<Recent> {
@@ -259,20 +244,6 @@ mod tests {
         assert_eq!(lengthen(&[], &songs, now), songs);
         let many: Vec<_> = (0..2 * SONGS as u64).map(|n| Track { at: now - n, ..Track::missing() }).collect();
         assert_eq!(lengthen(&[], &many, now).len(), SONGS);
-    }
-
-    #[test]
-    fn songs_of_an_artist_are_counted() {
-        let song = |uri: &str, by: &str| Track {
-            uri: uri.into(),
-            artists: vec![crate::model::Named { name: by.into(), id: by.into() }],
-            playable: true,
-            ..Track::missing()
-        };
-        let diary = [song("a", "x"), song("b", "x"), song("c", "y"), song("b", "x"), song("d", "x")];
-        let heard = heard(&diary, "x");
-        let said: Vec<_> = heard.iter().map(|t| (&*t.uri, &*t.added)).collect();
-        assert_eq!(said, [("b", "2 times"), ("a", "once"), ("d", "once")]);
     }
 
     #[test]
