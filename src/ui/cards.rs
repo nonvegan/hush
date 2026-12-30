@@ -1,5 +1,6 @@
 //! Covers to choose from: the home page, and search results of every kind on one page.
 
+use super::edit::{Own, own_menu};
 use super::lists::{
     EDGE, INSET, LOADING, Row, SONG, Show, count as count_of, grouped, menu, note, song, trouble, waiting,
 };
@@ -64,7 +65,7 @@ pub(super) fn card(
     chosen: bool,
     mixed: bool,
     now: &Playing,
-    pinned: &[Shelf],
+    own: Own<'_>,
     art: &mut Art<'_>,
     acts: &mut Vec<Act>,
 ) -> bool {
@@ -118,7 +119,7 @@ pub(super) fn card(
             acts.push(start(shelf, now));
         }
     }
-    shelf_menu(&response, shelf, now, pinned, acts);
+    shelf_menu(&response, shelf, now, own, acts);
     response.clicked() && !on_button
 }
 
@@ -181,13 +182,7 @@ pub(super) fn heart(ui: &Ui, square: Rect, radius: impl Into<CornerRadius>, p: P
 }
 
 /// What a right-click on an album, artist or playlist offers, wherever it is drawn.
-pub(super) fn shelf_menu(
-    response: &egui::Response,
-    shelf: &Shelf,
-    now: &Playing,
-    pinned: &[Shelf],
-    acts: &mut Vec<Act>,
-) {
+pub(super) fn shelf_menu(response: &egui::Response, shelf: &Shelf, now: &Playing, own: Own<'_>, acts: &mut Vec<Act>) {
     if shelf.id.is_empty() {
         return;
     }
@@ -202,12 +197,12 @@ pub(super) fn shelf_menu(
             acts.push(Act::Shuffled(source_of(shelf)));
         }
         ui.separator();
-        if pinned.iter().any(|s| s.uri() == shelf.uri()) {
+        if own.pinned.iter().any(|s| s.uri() == shelf.uri()) {
             if ui.button("Unpin").clicked() {
                 acts.push(Act::Pin(shelf.clone()));
             }
         } else if ui
-            .add_enabled(pinned.len() < TILES, egui::Button::new("Pin to top"))
+            .add_enabled(own.pinned.len() < TILES, egui::Button::new("Pin to top"))
             .on_disabled_hover_text("Eight are pinned already.")
             .clicked()
         {
@@ -222,6 +217,10 @@ pub(super) fn shelf_menu(
             && ui.button("Copy link").clicked()
         {
             acts.push(Act::Copy(url));
+        }
+        if shelf.kind == Kind::Playlist && own.mine.is_some_and(|mine| mine.owns(&shelf.id)) {
+            ui.separator();
+            own_menu(ui, &shelf.id, &shelf.name, acts);
         }
     });
 }
@@ -487,7 +486,8 @@ impl App {
                     acts.push(start(shelf, &self.now));
                 }
             }
-            shelf_menu(&response, shelf, &self.now, &self.config.pinned, acts);
+            let own = Own { pinned: &self.config.pinned, mine: self.edits.mine.as_deref() };
+            shelf_menu(&response, shelf, &self.now, own, acts);
             if response.clicked() && !on_button {
                 acts.push(Act::Open(shelf_page(shelf)));
             }
@@ -497,8 +497,9 @@ impl App {
     /// The beginning of a list as one row of cards.
     fn shelf_row(&mut self, ui: &mut Ui, source: &Source, acts: &mut Vec<Act>, p: Palette) {
         let (columns, width, height) = grid(ui.available_width());
-        // Spotify doesn't count Liked Songs among the playlists. Here they come first.
-        let liked = (*source == Source::Playlists)
+        // Spotify doesn't count Liked Songs among the playlists. Here they come first, unless they are
+        // a tile already.
+        let liked = (*source == Source::Playlists && self.liked_among_playlists())
             .then(|| Shelf { count: self.lists.get(&Source::Liked).and_then(|l| l.total), ..Shelf::liked() });
         let before = usize::from(liked.is_some());
         let known = self.lists.get(source).and_then(|l| l.total).map(|total| total + before);
@@ -526,6 +527,8 @@ impl App {
                             saved: self.saved.get(&track.uri).copied(),
                             solo: false,
                             enter: false,
+                            mine: self.edits.mine.as_deref(),
+                            list: None,
                             show: Show::fitting(width, source),
                         };
                         song_card(ui, rect, Id::unique(("card", source, at)), track, &row, &mut art, acts);
@@ -538,8 +541,9 @@ impl App {
             match shelf {
                 Some(shelf) => {
                     let id = Id::unique(("card", source, at));
-                    let (mixed, pinned) = (*source == Source::Recent, &self.config.pinned);
-                    if card(ui, rect, id, shelf, false, mixed, &self.now, pinned, &mut art, acts) {
+                    let mixed = *source == Source::Recent;
+                    let own = Own { pinned: &self.config.pinned, mine: self.edits.mine.as_deref() };
+                    if card(ui, rect, id, shelf, false, mixed, &self.now, own, &mut art, acts) {
                         acts.push(Act::Open(shelf_page(shelf)));
                     }
                 }
@@ -551,10 +555,23 @@ impl App {
         }
     }
 
+    /// Whether the home page shows Liked Songs with the playlists. It shows them only once.
+    pub(super) fn liked_among_playlists(&self) -> bool {
+        self.favourites().iter().all(|tile| tile.as_ref().is_some_and(|tile| tile.kind != Kind::Liked))
+    }
+
     /// Which `count` items of a list to show. Playlists that are tiles already come last, and none are
-    /// chosen before the tiles are known.
+    /// chosen before the tiles are known. What was played last is without Liked Songs, which are
+    /// somewhere else on the page.
     pub(super) fn order(&self, source: &Source, count: usize) -> Vec<Option<usize>> {
         let list = self.lists.get(source);
+        if let (Source::Recent, Some(list)) = (source, list) {
+            let liked = |index: &usize| matches!(&list.slots[*index], Some(Item::Shelf(s)) if s.kind == Kind::Liked);
+            let others: Vec<_> = (0..list.slots.len()).filter(|index| !liked(index)).map(Some).take(count).collect();
+            if !others.is_empty() {
+                return others;
+            }
+        }
         let (Source::Playlists, Some(list)) = (source, list) else { return (0..count).map(Some).collect() };
         let tiles = self.favourites();
         if tiles.contains(&None) {
@@ -642,6 +659,8 @@ impl App {
                 saved: self.saved.get(&track.uri).copied(),
                 solo: false,
                 enter: enter && index == 0,
+                mine: self.edits.mine.as_deref(),
+                list: None,
                 show,
             };
             song(ui, rect.shrink2(vec2(INSET, 0.0)), Id::unique(("top-song", index)), track, &row, &mut art, acts);

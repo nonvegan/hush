@@ -45,7 +45,7 @@ impl Motion {
     pub fn follow(&mut self, ui: &Ui, at: usize, page: &Page, column: bool) {
         let now = ui.input(|i| i.time);
         match &mut self.seen {
-            Some((was, old)) if old == page => *was = at,
+            Some((was, old)) if old.same(page) => *was = at,
             seen => {
                 // Without a page before it, this one just stands there.
                 if let Some((was, old)) = seen.replace((at, page.clone())) {
@@ -145,16 +145,22 @@ const BEAT: [f64; 2] = [1.0 / 30.0, 1.0 / 12.0];
 /// Seconds until the settings of Windows are asked again.
 const ASK: f64 = 5.0;
 
-/// Marks what plays. Only called while it does, so nothing moves in silence.
-pub(super) fn bars(ui: &Ui, center: Pos2, size: f32, color: Color32) {
-    let (time, focused, minimized) = ui.input(|i| (i.time, i.focused, i.viewport().minimized == Some(true)));
+/// Whether nothing should keep moving. Unlike `unwanted` this can be asked for every picture.
+pub(super) fn still(ui: &Ui) -> bool {
+    let time = ui.input(|i| i.time);
     let asked = Id::unique("bars stand still");
     let known = ui.data(|d| d.get_temp::<(f64, bool)>(asked)).filter(|(at, _)| time - at < ASK);
     let still = known.map_or_else(unwanted, |(_, still)| still);
     if known.is_none() {
         ui.data_mut(|d| d.insert_temp(asked, (time, still)));
     }
-    if still {
+    still
+}
+
+/// Marks what plays. Only called while it does, so nothing moves in silence.
+pub(super) fn bars(ui: &Ui, center: Pos2, size: f32, color: Color32) {
+    let (time, focused, minimized) = ui.input(|i| (i.time, i.focused, i.viewport().minimized == Some(true)));
+    if still(ui) {
         return icons::draw(ui.painter(), Icon::Bars, center, size, color, color);
     }
     icons::bars(ui.painter(), center, size, color, heights(time));

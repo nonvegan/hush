@@ -126,7 +126,7 @@ Section /o "Soloist, to play on this computer (download from Spotify)" SOLOIST_P
         Pop $0
     ${EndIf}
     ${If} $0 != 0
-        MessageBox MB_OK|MB_ICONEXCLAMATION "Soloist could not be installed. Hush is, and works without it. Settings > This computer shows how to add Soloist." /SD IDOK
+        MessageBox MB_OK|MB_ICONEXCLAMATION "Soloist could not be installed. Hush is, and works without it. Settings > Playback shows how to add Soloist." /SD IDOK
     ${EndIf}
 SectionEnd
 

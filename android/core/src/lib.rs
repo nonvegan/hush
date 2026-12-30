@@ -268,6 +268,11 @@ pub enum Event {
         uri: String,
         words: Words,
     },
+    /// The picture of an artist, after `portrait`.
+    Portrait {
+        id: String,
+        cover: Cover,
+    },
     Problem {
         why: String,
     },
@@ -432,6 +437,11 @@ impl Core {
         lock(&self.engine).load(Job::Lyrics(Box::new(track(song))));
     }
 
+    /// Asks for the picture of an artist. Songs only come with the name.
+    pub fn portrait(&self, id: String) {
+        lock(&self.engine).load(Job::Portrait(id.into()));
+    }
+
     /// Nobody needs to know what plays while the app isn't on screen.
     pub fn seen(&self, seen: bool) {
         lock(&self.engine).attention(if seen { Attention::Focused } else { Attention::Hidden });
@@ -526,9 +536,12 @@ fn event(msg: Msg) -> Option<Event> {
         }
         Msg::Queued => Event::Queued,
         Msg::Lyrics(uri, found) => Event::Lyrics { uri: uri.to_string(), words: words(found) },
+        Msg::Portrait(id, picture) => Event::Portrait { id: id.to_string(), cover: cover(picture) },
         Msg::Problem(why) => Event::Problem { why },
         // The app fetches covers itself, and there is no player of its own on a phone.
         Msg::Picture(_) | Msg::PictureFailed(..) | Msg::Player(_) => return None,
+        // It can't change playlists yet.
+        Msg::Account(_) | Msg::Changed(..) => return None,
     })
 }
 

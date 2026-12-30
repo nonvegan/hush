@@ -2,6 +2,7 @@
 //! screenshots. Not part of a normal build.
 
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +29,108 @@ pub struct Mock {
     delay: Duration,
     /// The number of the song that plays.
     song: Arc<AtomicUsize>,
+    /// What was changed in the library.
+    edits: Arc<Mutex<Edits>>,
+}
+
+#[derive(Default)]
+struct Edits {
+    /// The songs of a playlist that isn't as it was made up.
+    songs: HashMap<String, Vec<usize>>,
+    names: HashMap<String, String>,
+    made: Vec<String>,
+    gone: Vec<String>,
+}
+
+impl Edits {
+    fn songs(&self, id: &str) -> Vec<usize> {
+        let made_up = || {
+            let i = number_of(id);
+            (0..40 + i * 37 % 400).map(|n| n + i * 61).collect()
+        };
+        self.songs.get(id).cloned().unwrap_or_else(made_up)
+    }
+
+    fn playlist(&self, id: &str) -> Value {
+        let mut list = playlist(number_of(id));
+        list["id"] = id.into();
+        list["items"]["total"] = self.songs(id).len().into();
+        if self.made.iter().any(|made| made == id) {
+            list["images"] = json!([]);
+        }
+        if let Some(name) = self.names.get(id) {
+            list["name"] = name.as_str().into();
+        }
+        list
+    }
+
+    /// Everything in the library, the newest first.
+    fn all(&self) -> Vec<String> {
+        let made_up = (0..18).map(|i| format!("playlist{i}"));
+        self.made.iter().rev().cloned().chain(made_up).filter(|id| !self.gone.contains(id)).collect()
+    }
+
+    /// Does what was asked for as Spotify would. Nothing if it isn't about a playlist, and an error for
+    /// what Spotify refuses.
+    fn change(&mut self, request: &Request, path: &[&str], query: &str) -> Option<Result<Value, ()>> {
+        let body: Value = serde_json::from_str(&request.body).unwrap_or_default();
+        let song = |uri: &Value| uri.as_str().unwrap_or_default().rsplit(':').next().map_or(0, number_of);
+        let number = |name: &str| body[name].as_u64().map(|n| n as usize);
+        Some(match (request.method.as_str(), path) {
+            ("POST", ["me", "playlists"]) => {
+                let id = format!("made{}", self.made.len());
+                self.names.insert(id.clone(), body["name"].as_str()?.to_owned());
+                self.songs.insert(id.clone(), vec![]);
+                self.made.push(id.clone());
+                Ok(self.playlist(&id))
+            }
+            ("PUT", ["playlists", id]) => {
+                self.names.insert((*id).to_owned(), body["name"].as_str()?.to_owned());
+                Ok(json!({}))
+            }
+            ("DELETE", ["me", "library"]) => {
+                self.gone.push(crate::net::decode(query)?.rsplit_once("spotify:playlist:")?.1.to_owned());
+                Ok(json!({}))
+            }
+            (method, ["playlists", id, "items"]) if method != "GET" => {
+                let mut songs = self.songs(id);
+                match method {
+                    "POST" => {
+                        let at = number("position").unwrap_or(songs.len());
+                        let new: Vec<_> = body["uris"].as_array()?.iter().map(song).collect();
+                        if at > songs.len() {
+                            return Some(Err(()));
+                        }
+                        songs.splice(at..at, new);
+                    }
+                    "DELETE" => {
+                        let item = &body["items"][0];
+                        let at = item["positions"][0].as_u64()? as usize;
+                        if songs.get(at) != Some(&song(&item["uri"])) {
+                            return Some(Err(()));
+                        }
+                        songs.remove(at);
+                    }
+                    _ => {
+                        let (from, before) = (number("range_start")?, number("insert_before")?);
+                        if from >= songs.len() || before > songs.len() {
+                            return Some(Err(()));
+                        }
+                        let moved = songs.remove(from);
+                        songs.insert(if before > from { before - 1 } else { before }, moved);
+                    }
+                }
+                self.songs.insert((*id).to_owned(), songs);
+                Ok(json!({ "snapshot_id": "next" }))
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// The number at the end of an id.
+fn number_of(id: &str) -> usize {
+    id.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)
 }
 
 const FIRST: [&str; 16] = [
@@ -181,7 +284,8 @@ pub fn one_sided() -> Vec<u8> {
 fn playlist(i: usize) -> Value {
     json!({
         "id": format!("playlist{i}"), "name": PLAYLISTS[i % 18], "images": images(i + 5),
-        "owner": { "display_name": "you" }, "items": { "total": 40 + i * 37 % 400 },
+        // The last one belongs to somebody else.
+        "owner": { "id": if i % 18 == 17 { "somebody" } else { "you" }, "display_name": "you" }, "items": { "total": 40 + i * 37 % 400 },
     })
 }
 
@@ -195,6 +299,7 @@ impl Mock {
             covers: Arc::new(covers),
             delay,
             song: Arc::new(AtomicUsize::new(4)),
+            edits: Arc::default(),
         };
         let shared = mock.clone();
         thread::spawn(move || {
@@ -209,6 +314,11 @@ impl Mock {
     /// Answers requests before the made-up library does.
     pub fn script(&self, f: impl FnMut(&Request) -> Option<(u16, Vec<(String, String)>, Vec<u8>)> + Send + 'static) {
         *self.script.lock().unwrap() = Box::new(f);
+    }
+
+    /// Changes a playlist as another device would.
+    pub fn edit(&self, id: &str, songs: Vec<usize>) {
+        self.edits.lock().unwrap().songs.insert(id.to_owned(), songs);
     }
 
     pub fn seen(&self) -> Vec<Request> {
@@ -285,15 +395,29 @@ impl Mock {
             return (200, vec![], json!({ "syncedLyrics": text.join("\n") }).to_string().into_bytes());
         }
         let Some(path) = path.strip_prefix("api.spotify.com/v1/") else { return (404, vec![], vec![]) };
-        let body = match path.split('/').collect::<Vec<_>>().as_slice() {
+        let parts: Vec<_> = path.split('/').collect();
+        let mut edits = self.edits.lock().unwrap();
+        match edits.change(request, &parts, query) {
+            Some(Ok(done)) => return (200, vec![], done.to_string().into_bytes()),
+            Some(Err(())) => {
+                let no = json!({ "error": { "status": 400, "message": "Index out of bounds" } });
+                return (400, vec![], no.to_string().into_bytes());
+            }
+            None => {}
+        }
+        let body = match parts.as_slice() {
+            ["me"] => json!({ "id": "you", "display_name": "you" }),
             ["me", "tracks"] => {
                 page(1284, &|i| json!({ "track": track(i), "added_at": earlier(9_000 + i as u64 * 40_000) }))
             }
             ["me", "albums"] => page(63, &|i| json!({ "album": album(i) })),
-            ["me", "playlists"] => page(18, &playlist),
+            ["me", "playlists"] => {
+                let all = edits.all();
+                page(all.len(), &|i| edits.playlist(&all[i]))
+            }
             ["playlists", id, "items"] => {
-                let i: usize = id.trim_start_matches("playlist").parse().unwrap_or(0);
-                page(40 + i * 37 % 400, &|n| json!({ "item": track(n + i * 61), "added_at": date(n * 3) }))
+                let songs = edits.songs(id);
+                page(songs.len(), &|n| json!({ "item": track(songs[n]), "added_at": date(n * 3) }))
             }
             ["albums", id] => {
                 let i: usize = id.trim_start_matches("album").parse().unwrap_or(0);
@@ -306,9 +430,7 @@ impl Mock {
                 body["tracks"] = json!({ "items": songs.collect::<Vec<_>>(), "total": 11 });
                 body
             }
-            ["playlists", id] if id.starts_with("playlist") => {
-                playlist(id.trim_start_matches("playlist").parse().unwrap_or(0))
-            }
+            ["playlists", id] if id.starts_with("playlist") || id.starts_with("made") => edits.playlist(id),
             ["artists", id] => artist(id.trim_start_matches("artist").parse().unwrap_or(0)),
             ["me", "player", "recently-played"] => json!({ "items": (0..50).map(played).collect::<Vec<_>>() }),
             ["me", "top", "tracks"] => page(50, &|i| track(i * 29 + 4)),

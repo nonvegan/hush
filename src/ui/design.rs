@@ -1,12 +1,13 @@
-//! Settings, "Design": light or dark, and the main colour.
+//! Settings, "Design": light or dark, the main colour, and the bars on the cover.
 
+use super::settings::{self, PAD, ROW};
 use super::widgets::{self, Art};
-use super::{App, motion, pages};
+use super::{App, motion};
 use crate::config::{Main, Theme};
 use crate::icons::{self, Icon};
 use crate::theme::{self, Palette};
 use eframe::egui::{
-    self, Color32, Id, Mesh, Pos2, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Color32, Id, Mesh, Pos2, Rect, RichText, Role, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 
 /// None of them is the green of Spotify, which Hush isn't.
@@ -69,21 +70,43 @@ impl App {
     }
 
     pub(super) fn design(&mut self, ui: &mut Ui, p: Palette) {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), pages::ROW), Sense::hover());
+        settings::card(ui, "Appearance", p, |ui| {
+            self.themes(ui, p);
+            self.main_colour(ui, p);
+        });
+        if cfg!(any(windows, feature = "mock")) {
+            settings::card(ui, "Large cover", p, |ui| {
+                let words = if self.config.cover_bars && self.pulse.ear.deaf() {
+                    "Windows doesn't let Hush hear the music."
+                } else {
+                    "They follow the sound while the music plays on this computer."
+                };
+                if settings::switch(ui, "Bars that move with the music", words, self.config.cover_bars, p) {
+                    self.config.cover_bars = !self.config.cover_bars;
+                    self.store();
+                }
+            });
+        }
+    }
+
+    fn themes(&mut self, ui: &mut Ui, p: Palette) {
+        let rect = settings::room(ui, ROW, p).shrink2(vec2(PAD, 0.0));
         widgets::text(ui, rect.left_center(), "Theme", 13.5, 500.0, p.text, 200.0);
-        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
+        // One of three, so they share a background.
+        let names = [(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "System")];
+        let wide: f32 = names.iter().map(|(_, name)| widgets::pill_width(ui, name)).sum();
+        let track = Rect::from_min_max(rect.right_center() - vec2(wide, 15.0), rect.right_center() + vec2(0.0, 15.0));
+        ui.painter().rect_filled(track, 15.0, p.chosen);
         let mut x = rect.right();
-        for (theme, name) in [(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "System")] {
+        for (theme, name) in names {
             x -= widgets::pill_width(ui, name);
             let at = pos2(x, rect.center().y);
-            if widgets::pill(ui, Id::unique(("theme", name)), at, name, self.config.theme == theme, p).clicked() {
+            if widgets::segment(ui, Id::unique(("theme", name)), at, name, self.config.theme == theme, p).clicked() {
                 self.config.theme = theme;
                 self.apply_theme(ui.ctx());
                 self.store();
             }
-            x -= 6.0;
         }
-        self.main_colour(ui, p);
     }
 
     fn main_colour(&mut self, ui: &mut Ui, p: Palette) {
@@ -92,15 +115,14 @@ impl App {
             _ => None,
         };
         let mixing = own.is_some_and(|colour| self.mixing.on || suggested(colour).is_none());
-        let (rect, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), if mixing { 148.0 } else { 104.0 }), Sense::hover());
+        let rect = settings::room(ui, if mixing { 150.0 } else { 108.0 }, p).shrink2(vec2(PAD, 0.0));
         let name = match self.config.main {
             Main::Plain => "Black and white",
             Main::Cover => "From the cover",
             Main::Own(_) if mixing => "Your own",
             Main::Own(colour) => suggested(colour).unwrap_or_default(),
         };
-        let first = rect.top() + 21.0;
+        let first = rect.top() + 22.0;
         widgets::text(ui, pos2(rect.left(), first), "Main colour", 13.5, 500.0, p.text, 200.0);
         let wide = widgets::width(ui, name, 12.5);
         widgets::text(ui, pos2(rect.right() - wide, first), name, 12.5, 400.0, p.dim, 200.0);
@@ -153,7 +175,6 @@ impl App {
         if let Some(colour) = own.filter(|_| mixing) {
             self.mix(ui, Rect::from_min_max(pos2(rect.left(), at.y + 22.0), rect.max), colour, p);
         }
-        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
     }
 
     /// A strip with every colour, and the exact one as text.
@@ -170,7 +191,7 @@ impl App {
         let hit = rail.expand2(vec2(0.0, 9.0));
         let id = Id::unique("hue");
         let (response, slide) = widgets::slider(ui, id, hit, rail, value, 1.0 / 60.0, "Main colour", p);
-        ui.painter().rect_filled(rail.expand(2.0), 0.0, p.back);
+        ui.painter().rect_filled(rail.expand(2.0), 0.0, p.hover);
         let steps = 48;
         let shade = |along: f32| theme::seen(theme::rainbow(along * last), dark);
         let mut strip = Mesh::default();
@@ -189,7 +210,7 @@ impl App {
         ui.painter().circle_filled(pos2(rail.right() - 5.0, y), 5.0, shade(1.0));
         ui.painter().add(Shape::mesh(strip));
         let knob = pos2(egui::lerp(rail.left() + 5.0..=rail.right() - 5.0, value), y);
-        ui.painter().circle_filled(knob, 9.0, p.back);
+        ui.painter().circle_filled(knob, 9.0, p.hover);
         ui.painter().circle_filled(knob, 7.0, theme::seen(colour, dark));
         if response.has_focus() {
             ui.painter().circle_stroke(knob, 10.0, Stroke::new(1.5, p.text));

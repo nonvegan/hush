@@ -2,6 +2,7 @@
 
 use super::bar::{album_page, artist_page};
 use super::cards;
+use super::edit::{self, Ask, Carry, Held, Mine, Own, Rows};
 use super::motion;
 use super::widgets::{self, Art, Button};
 use super::{Act, App, Do, List, Page};
@@ -86,8 +87,13 @@ impl App {
         let selected = self.view().selected;
         let reveal = std::mem::take(&mut self.reveal);
         let Some(list) = self.lists.get(source) else { return };
+        let editable = self.editable(source);
+        if editable.is_none() && self.edits.mine.is_some() && matches!(source, Source::Playlist(_)) {
+            // It may be the user's own and only be further down in the library.
+            acts.push(Act::AllPlaylists);
+        }
         let mut art = Art { covers: &mut self.covers, engine: &self.engine, p };
-        let head = Header::new(source, shelf, list, &self.now);
+        let head = Header::new(source, shelf, list, &self.now, self.edits.mine.as_deref());
         let width = ui.available_width();
         let head_height = if with_header { head.height(ui.available_size()) } else { 0.0 };
 
@@ -137,6 +143,7 @@ impl App {
         let rows = count.div_ceil(columns);
         let current = self.now.track.as_ref().map(|t| &t.uri);
         let mut seen = 0..1;
+        let mut held = Held::Still;
         ScrollArea::vertical().id_salt(source).auto_shrink(false).show_viewport(ui, |ui, view| {
             let above = head_height + titles;
             ui.set_height(above + rows as f32 * height + 20.0);
@@ -182,7 +189,7 @@ impl App {
                                 chosen,
                                 false,
                                 &self.now,
-                                &self.config.pinned,
+                                Own { pinned: &self.config.pinned, mine: self.edits.mine.as_deref() },
                                 &mut art,
                                 acts,
                             ) {
@@ -212,6 +219,8 @@ impl App {
                             // On an album by one artist the name is already at the top.
                             solo: matches!(shelf, Some(s) if s.kind == Kind::Album && s.by == track.artists),
                             enter: false,
+                            mine: self.edits.mine.as_deref(),
+                            list: editable.as_ref(),
                             show,
                         };
                         song(&body, rect, id, track, &row, &mut art, acts);
@@ -227,6 +236,12 @@ impl App {
                         body.painter().rect_filled(bar, 4.0, p.hover);
                     }
                 }
+            }
+
+            if let Some(carry) = self.edits.carry.as_ref().filter(|carry| carry.source == *source) {
+                let clip = clip.with_min_y(clip.top().max(line + titles));
+                let rows = Rows { area, clip, top: area.top() + above, height, count };
+                held = edit::held(ui, carry, &rows, p);
             }
 
             if with_header && view.min.y < head_height {
@@ -247,6 +262,12 @@ impl App {
             }
         });
         self.columns = columns;
+        if let (Held::Dropped(to), Some(list), Some(carry)) = (&held, editable, &self.edits.carry) {
+            acts.push(Act::Shift(list, carry.from, *to));
+        }
+        if !matches!(held, Held::Still) {
+            self.edits.carry = None;
+        }
         // Ask a little ahead of the scroll position.
         self.want(source, seen.start.saturating_sub(10)..seen.end + 25);
     }
@@ -266,10 +287,14 @@ struct Header<'a> {
     /// Plays right now, or is paused.
     plays: bool,
     paused: bool,
+    /// Belongs to the user, who can rename and delete it.
+    own: bool,
+    /// The place for new playlists.
+    adds: bool,
 }
 
 impl<'a> Header<'a> {
-    fn new(source: &'a Source, shelf: Option<&'a Shelf>, list: &List, now: &Playing) -> Self {
+    fn new(source: &'a Source, shelf: Option<&'a Shelf>, list: &List, now: &Playing, mine: Option<&Mine>) -> Self {
         let total = list.total.or(shelf.and_then(|s| s.count));
         let unit = match source {
             Source::Albums => "album",
@@ -328,6 +353,8 @@ impl<'a> Header<'a> {
             songs: matches!(source, Source::Liked | Source::TopSongs | Source::Playlist(_) | Source::Album(_)),
             plays: here && now.playing,
             paused: here && !now.playing,
+            own: matches!(source, Source::Playlist(id) if mine.is_some_and(|mine| mine.owns(id))),
+            adds: *source == Source::Playlists && mine.is_some(),
         }
     }
 
@@ -375,6 +402,12 @@ impl<'a> Header<'a> {
                         acts.push(Act::Instead(Page::List(source, None)));
                     }
                     right -= 8.0;
+                }
+            }
+            if self.adds {
+                right -= widgets::pill_width(ui, "New playlist");
+                if widgets::pill(ui, Id::unique("new"), pos2(right, y), "New playlist", false, p).clicked() {
+                    acts.push(Act::Ask(Ask::New { name: String::new(), song: None }));
                 }
             }
             if self.starts {
@@ -432,6 +465,10 @@ impl<'a> Header<'a> {
                 }
                 if ui.button("Open in Spotify").clicked() {
                     acts.push(Act::Link(url));
+                }
+                if let Some(shelf) = self.shelf.filter(|_| self.own) {
+                    ui.separator();
+                    edit::own_menu(ui, &shelf.id, &self.name, acts);
                 }
             });
         }
@@ -566,6 +603,10 @@ pub(super) struct Row<'a> {
     pub solo: bool,
     /// Pressing Enter plays this one, although it isn't chosen.
     pub enter: bool,
+    /// The playlists that the song can be added to.
+    pub mine: Option<&'a Mine>,
+    /// The playlist that these rows are, if the user may change it.
+    pub list: Option<&'a Text>,
     pub show: Show,
 }
 
@@ -577,7 +618,14 @@ impl Row<'_> {
 
 pub(super) fn song(ui: &Ui, rect: Rect, id: Id, track: &Track, row: &Row<'_>, art: &mut Art<'_>, acts: &mut Vec<Act>) {
     let p = art.p;
-    let response = widgets::press_song(ui, rect, id, track.playable);
+    let mut response = widgets::press_song(ui, rect, id, track.playable);
+    // A row that can be dragged also answers to clicks.
+    if row.list.is_some() && !track.uri.is_empty() {
+        response = response.interact(Sense::click_and_drag());
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            acts.push(Act::Carry(Carry { source: row.source.clone(), from: row.index, name: track.name.clone() }));
+        }
+    }
     response.widget_info(|| {
         WidgetInfo::selected(Role::Button, track.playable, row.chosen, format!("{}, {}", track.name, track.by))
     });
@@ -698,32 +746,71 @@ pub(super) fn menu(response: &egui::Response, track: &Track, row: &Row<'_>, acts
                 acts.push(Act::Enqueue(track.uri.clone()));
             }
             let saved = row.saved.unwrap_or(*row.source == Source::Liked);
-            let words = if saved { "Remove from Liked Songs" } else { "Save to Liked Songs" };
-            if ui.button(words).clicked() {
-                acts.push(Act::Save(track.uri.clone(), !saved));
-            }
-            ui.separator();
+            keep(ui, track, saved, row.mine, acts);
         }
-        if let Some(album) = &track.album
-            && ui.button("Go to album").clicked()
+        if let Some(list) = row.list.filter(|_| !track.uri.is_empty())
+            && ui.button("Remove from this playlist").clicked()
         {
-            acts.push(Act::Open(album_page(album, track.cover.clone(), &track.artists)));
+            acts.push(Act::TakeOut(list.clone(), row.index));
         }
-        for artist in track.artists.iter().take(6) {
-            if ui.button(format!("Go to {}", artist.name)).clicked() {
-                acts.push(Act::Open(artist_page(artist)));
-            }
-        }
-        if let Some(url) = link(&track.uri) {
+        if track.playable || row.list.is_some() {
             ui.separator();
-            if ui.button("Copy link").clicked() {
-                acts.push(Act::Copy(url.clone()));
-            }
-            if ui.button("Open in Spotify").clicked() {
-                acts.push(Act::Link(url));
-            }
         }
+        ways(ui, track, acts);
     });
+}
+
+/// The same for the song that plays, which stands in no list.
+pub(super) fn menu_now(
+    response: &egui::Response,
+    track: &Track,
+    saved: bool,
+    mine: Option<&Mine>,
+    acts: &mut Vec<Act>,
+) {
+    Popup::context_menu(response).show(|ui| {
+        ui.spacing_mut().button_padding = widgets::MENU_PADDING;
+        ui.set_min_width(190.0);
+        if track.playable {
+            keep(ui, track, saved, mine, acts);
+            ui.separator();
+        }
+        ways(ui, track, acts);
+    });
+}
+
+/// Where a song can be kept.
+fn keep(ui: &mut Ui, track: &Track, saved: bool, mine: Option<&Mine>, acts: &mut Vec<Act>) {
+    let words = if saved { "Remove from Liked Songs" } else { "Save to Liked Songs" };
+    if ui.button(words).clicked() {
+        acts.push(Act::Save(track.uri.clone(), !saved));
+    }
+    if let Some(mine) = mine {
+        edit::add_menu(ui, &track.uri, mine, acts);
+    }
+}
+
+/// Where a song leads to.
+fn ways(ui: &mut Ui, track: &Track, acts: &mut Vec<Act>) {
+    if let Some(album) = &track.album
+        && ui.button("Go to album").clicked()
+    {
+        acts.push(Act::Open(album_page(album, track.cover.clone(), &track.artists)));
+    }
+    for artist in track.artists.iter().take(6) {
+        if ui.button(format!("Go to {}", artist.name)).clicked() {
+            acts.push(Act::Open(artist_page(artist)));
+        }
+    }
+    if let Some(url) = link(&track.uri) {
+        ui.separator();
+        if ui.button("Copy link").clicked() {
+            acts.push(Act::Copy(url.clone()));
+        }
+        if ui.button("Open in Spotify").clicked() {
+            acts.push(Act::Link(url));
+        }
+    }
 }
 
 pub(super) fn note(ui: &mut Ui, words: &str, p: Palette) {

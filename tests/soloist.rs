@@ -24,6 +24,8 @@ fn main() {
         _ => {
             plays_through_the_loopback_socket();
             println!("test plays_through_the_loopback_socket ... ok");
+            starts_as_loud_as_it_was();
+            println!("test starts_as_loud_as_it_was ... ok");
             says_when_the_key_is_refused();
             println!("test says_when_the_key_is_refused ... ok");
             hides_from_web_pages();
@@ -92,8 +94,11 @@ fn pretend(args: &[String]) {
     }
     let clients: Arc<Mutex<Vec<mpsc::Sender<Value>>>> = Arc::default();
     let log = data.join("commands");
+    // As documented, it starts at 40 unless told otherwise, and remembers nothing.
+    let loud = args.iter().position(|a| a == "--initial-volume").map_or(40, |at| args[at + 1].parse().unwrap());
+    let loud = Arc::new(Mutex::new(json!(loud)));
     for stream in listener.incoming().flatten() {
-        let (clients, log) = (clients.clone(), log.clone());
+        let (clients, log, loud) = (clients.clone(), log.clone(), loud.clone());
         std::thread::spawn(move || {
             stream.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
             stream.set_nodelay(true).unwrap();
@@ -119,13 +124,17 @@ fn pretend(args: &[String]) {
                 old.push_str(&format!("{message}\n"));
                 std::fs::write(&log, old).unwrap();
                 let name = message["command"].as_str().unwrap();
+                if name == "set_volume" {
+                    *loud.lock().unwrap() = message["volume"].clone();
+                }
+                let loud = loud.lock().unwrap().clone();
                 let events = match name {
                     "play" => vec![
                         json!({ "type": "device_changed", "is_active": true, "device_name": "Hush" }),
-                        state("playing", 1.0),
+                        state("playing", 1.0, &loud),
                     ],
-                    "pause" => vec![state("paused", 0.0)],
-                    "set_volume" => vec![json!({ "type": "volume_changed", "volume": message["volume"] })],
+                    "pause" => vec![state("paused", 0.0, &loud)],
+                    "set_volume" => vec![json!({ "type": "volume_changed", "volume": loud })],
                     _ => vec![],
                 };
                 for event in events {
@@ -137,9 +146,9 @@ fn pretend(args: &[String]) {
     }
 }
 
-fn state(status: &str, speed: f64) -> Value {
+fn state(status: &str, speed: f64, volume: &Value) -> Value {
     json!({
-        "type": "playback_state", "status": status, "is_active": true, "volume": 40,
+        "type": "playback_state", "status": status, "is_active": true, "volume": volume,
         "item": { "uri": "spotify:track:abc", "entity_type": "track", "decorations": {
             "identity": { "name": "Local Song" }, "playback": { "duration_ms": 200000, "content_ratings": [] },
             "creators": [{ "entity": { "uri": "spotify:artist:ar1", "decorations": { "identity": { "name": "Someone" } } } }],
@@ -270,6 +279,33 @@ fn plays_through_the_loopback_socket() {
         assert!(Instant::now() < deadline, "Spotify wasn't asked to play");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Every update of Hush starts the player again.
+fn starts_as_loud_as_it_was() {
+    let mut world = World::new("loud");
+    let me = std::env::current_exe().unwrap();
+    let play = |world: &mut World| {
+        world.wait(|m| matches!(m, Msg::Player(Status::Ready)).then_some(()));
+        std::thread::sleep(Duration::from_millis(100));
+        world.engine().send(Cmd::Resume);
+        world.playing(|p| p.playing && p.local).volume
+    };
+    world.engine().save_player_key(Some(me.clone()), Secret::new("right".into()));
+    assert_eq!(play(&mut world), Some(40));
+    world.engine().send(Cmd::Volume(73));
+    world.playing(|p| p.volume == Some(73));
+    world.engine().stop_player();
+    world.wait(|m| matches!(m, Msg::Player(Status::Off)).then_some(()));
+    world.engine().start_player(Some(me.clone()));
+    assert_eq!(play(&mut world), Some(73));
+
+    // Whatever else is in the file is not handed on.
+    world.engine().stop_player();
+    world.wait(|m| matches!(m, Msg::Player(Status::Off)).then_some(()));
+    std::fs::write(world.root.join("data/soloist/hush-volume"), "300").unwrap();
+    world.engine().start_player(Some(me));
+    assert_eq!(play(&mut world), Some(40));
 }
 
 fn says_when_the_key_is_refused() {

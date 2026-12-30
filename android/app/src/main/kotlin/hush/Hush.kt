@@ -74,6 +74,9 @@ class Hush(app: Application, keychain: Keychain) : AndroidViewModel(app) {
         private set
     var picking by mutableStateOf(false)
     val saved = mutableStateMapOf<String, Boolean>()
+
+    /** Pictures of artists that were opened from a song, which only knows their names. */
+    val portraits = mutableStateMapOf<String, Cover>()
     var words by mutableStateOf<Pair<String, Words>?>(null)
         private set
     var settings by mutableStateOf(core.settings())
@@ -143,6 +146,7 @@ class Hush(app: Application, keychain: Keychain) : AndroidViewModel(app) {
             }
             is Event.Queued -> notice = "Added to the queue"
             is Event.Lyrics -> words = event.uri to event.words
+            is Event.Portrait -> portraits[event.id] = event.cover
             is Event.Problem -> notice = event.why
         }
     }
@@ -150,6 +154,7 @@ class Hush(app: Application, keychain: Keychain) : AndroidViewModel(app) {
     private fun forget() {
         lists.clear()
         saved.clear()
+        portraits.clear()
         now = null
         words = null
         players = null
@@ -300,6 +305,7 @@ class Hush(app: Application, keychain: Keychain) : AndroidViewModel(app) {
 
     fun visit(place: Place) {
         if (place.id.isEmpty() && place.kind != PlaceKind.LIKED) return
+        if (place.kind == PlaceKind.ARTIST && place.cover == null && place.id !in portraits) core.portrait(place.id)
         go(Page.Of(listing(place), place))
     }
 

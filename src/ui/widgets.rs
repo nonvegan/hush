@@ -128,6 +128,17 @@ pub fn focus(ui: &Ui, response: &Response, p: Palette) {
 
 /// Two or more of these are a choice, of which one is on.
 pub fn pill(ui: &Ui, id: Id, left: Pos2, label: &str, on: bool, p: Palette) -> Response {
+    pill_on(ui, id, left, label, on, p.hover, p.chosen, p)
+}
+
+/// The same where they lie next to each other on one background.
+pub fn segment(ui: &Ui, id: Id, left: Pos2, label: &str, on: bool, p: Palette) -> Response {
+    let over = p.chosen.lerp_to_gamma(p.text, 0.1);
+    pill_on(ui, id, left, label, on, Color32::TRANSPARENT, over, p)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pill_on(ui: &Ui, id: Id, left: Pos2, label: &str, on: bool, idle: Color32, over: Color32, p: Palette) -> Response {
     let color = if on { p.ink } else { p.text };
     let galley = ui.painter().layout_job(theme::line(label, 13.0, 500.0, color, 200.0));
     let area = Rect::from_min_size(left - vec2(0.0, 15.0), vec2(galley.size().x + 26.0, 30.0));
@@ -135,8 +146,8 @@ pub fn pill(ui: &Ui, id: Id, left: Pos2, label: &str, on: bool, p: Palette) -> R
     response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, label));
     let fill = match (on, response.hovered()) {
         (true, _) => p.main,
-        (_, true) => p.chosen,
-        _ => p.hover,
+        (_, true) => over,
+        _ => idle,
     };
     ui.painter().rect_filled(area, 15.0, fill);
     focus(ui, &response, p);
@@ -151,19 +162,6 @@ pub fn width(ui: &Ui, words: &str, size: f32) -> f32 {
 
 pub fn pill_width(ui: &Ui, label: &str) -> f32 {
     ui.painter().layout_job(theme::line(label, 13.0, 500.0, Color32::PLACEHOLDER, 200.0)).size().x + 26.0
-}
-
-/// A box with a tick, for a row that reacts as a whole.
-pub fn check(ui: &Ui, center: Pos2, on: bool, over: bool, p: Palette) {
-    let square = Rect::from_center_size(center, vec2(16.0, 16.0));
-    if !on {
-        let pen = Stroke::new(1.25, if over { p.text } else { p.faint });
-        ui.painter().rect_stroke(square, 4.0, pen, StrokeKind::Inside);
-        return;
-    }
-    ui.painter().rect_filled(square, 4.0, p.main);
-    let tick = [(-3.6, 0.2), (-1.0, 2.9), (3.8, -2.7)].map(|(x, y)| center + vec2(x, y));
-    ui.painter().add(egui::Shape::line(tick.to_vec(), Stroke::new(1.75, p.ink)));
 }
 
 /// The one thing to do on a page.

@@ -4,6 +4,8 @@
 //!
 //! Also prints how long the interface needs per frame.
 //!
+//! With `HUSH_SHOTS=editing` it draws only how playlists are changed, with `HUSH_SHOTS=bars` only the bars on the cover.
+//!
 //! With a second folder it draws only the home page, with the music in there: `answers.json` holds
 //! what Spotify would say to each path, and `covers` the pictures.
 
@@ -253,6 +255,96 @@ fn home_with(music: &Path, root: &Path, picture: PathBuf) {
     s.save(picture);
 }
 
+/// What it looks like to change a playlist.
+fn editing(out: &Path, root: &Path) {
+    let mock = Mock::start(covers(), Duration::from_millis(1));
+    for (theme, name) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
+        let mut s = Stage::new(&root.join(format!("editing-{name}")), &mock, theme, true, vec2(1280.0, 800.0));
+        s.click(200.0, 116.0, PointerButton::Primary);
+        s.settle();
+        s.click(500.0, 480.0, PointerButton::Secondary);
+        s.settle();
+        // "Add to playlist" is the fourth line.
+        s.point(560.0, 480.0 + 98.0);
+        s.save(out.join(format!("add-{name}.png")));
+        s.press(Key::Escape, Modifiers::NONE);
+        s.press(Key::Escape, Modifiers::NONE);
+        s.settle();
+        s.point(400.0, 430.0);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        s.frame(vec![button(pos2(400.0, 430.0), true)]);
+        for y in [440.0, 500.0, 570.0] {
+            s.point(420.0, y);
+        }
+        s.save(out.join(format!("drag-{name}.png")));
+        s.press(Key::Escape, Modifiers::NONE);
+        s.frame(vec![button(pos2(420.0, 570.0), false)]);
+        s.click(420.0, 570.0, PointerButton::Primary);
+        s.press(Key::Delete, Modifiers::NONE);
+        s.save(out.join(format!("removed-{name}.png")));
+        let more = s.ctx.read_response(egui::Id::unique("header-more")).unwrap().rect.center();
+        s.click(more.x, more.y, PointerButton::Primary);
+        s.settle();
+        s.save(out.join(format!("own-{name}.png")));
+        // "Rename…" is the third line of it.
+        s.click(more.x + 20.0, more.y + 98.0, PointerButton::Primary);
+        s.save(out.join(format!("rename-{name}.png")));
+    }
+    let old = Mock::start(covers(), Duration::from_millis(1));
+    old.script(|r| {
+        let body = br#"{"access_token":"a","refresh_token":"r","expires_in":3600,"scope":"playlist-read-private"}"#;
+        r.path.ends_with("api/token").then(|| (200, vec![], body.to_vec()))
+    });
+    let mut s = Stage::new(&root.join("permission"), &old, Theme::Dark, true, vec2(1280.0, 800.0));
+    s.click(200.0, 116.0, PointerButton::Primary);
+    s.settle();
+    s.click(500.0, 480.0, PointerButton::Primary);
+    s.press(Key::Delete, Modifiers::NONE);
+    s.save(out.join("permission-dark.png"));
+}
+
+/// The bars on the large cover, with music that is made up.
+fn bars(out: &Path, root: &Path) {
+    let mock = Mock::start(covers(), Duration::from_millis(1));
+    for (theme, name) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
+        let mut s = Stage::new(&root.join("bars"), &mock, theme, true, vec2(1280.0, 800.0));
+        s.app.make_up_music();
+        s.app.show_bars();
+        let play = |s: &mut Stage, file: String| {
+            // The sound is a different one at each time.
+            s.clock = Some(100.0);
+            s.times.clear();
+            for _ in 0..125 {
+                s.clock = s.clock.map(|now| now + 1.0 / 60.0);
+                s.frame(vec![]);
+            }
+            s.times.sort();
+            println!("{:?} for a frame, at most {:?}", s.times[s.times.len() / 2], s.times[s.times.len() - 1]);
+            s.paint(out.join(file));
+            s.clock = None;
+        };
+        play(&mut s, format!("bars-{name}.png"));
+        s.press(Key::N, Modifiers::NONE);
+        s.settle();
+        play(&mut s, format!("bars-large-{name}.png"));
+        // The cover has round corners in here.
+        s.size = vec2(1500.0, 800.0);
+        s.settle();
+        play(&mut s, format!("bars-round-{name}.png"));
+        s.press(Key::P, Modifiers::NONE);
+        s.press(Key::K, Modifiers::NONE);
+        s.press(Key::K, Modifiers::NONE);
+        s.size = vec2(300.0, 404.0);
+        s.settle();
+        play(&mut s, format!("bars-mini-{name}.png"));
+    }
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("give a folder for the pictures"));
     std::fs::create_dir_all(&out).unwrap();
@@ -261,6 +353,11 @@ fn main() {
         home_with(Path::new(&music), &root, out.join("hush.png"));
         let _ = std::fs::remove_dir_all(&root);
         return;
+    }
+    match std::env::var("HUSH_SHOTS").as_deref() {
+        Ok("editing") => return editing(&out, &root),
+        Ok("bars") => return bars(&out, &root),
+        _ => {}
     }
     let mock = Mock::start(covers(), Duration::from_millis(1));
     let full = vec2(1280.0, 800.0);
@@ -426,9 +523,10 @@ fn main() {
             s.save(out.join("liked-light.png"));
             s.press(Key::Comma, Modifiers::COMMAND);
             s.save(out.join("settings-light.png"));
-            for (x, name) in [(170.0, "computer"), (290.0, "privacy"), (370.0, "help")] {
-                s.click(x, 72.0 + 87.0, PointerButton::Primary);
-                s.save(out.join(format!("settings-{name}-light.png")));
+            for name in ["Design", "Playback", "Privacy", "Help"] {
+                let at = s.ctx.read_response(egui::Id::unique(("part", name))).unwrap().rect.center();
+                s.click(at.x, at.y, PointerButton::Primary);
+                s.save(out.join(format!("settings-{}-light.png", name.to_lowercase())));
             }
             s.app.allow_lyrics();
             s.press(Key::K, Modifiers::NONE);
@@ -451,6 +549,8 @@ fn main() {
             s.save(out.join("large-settings-light.png"));
             s.press(Key::N, Modifiers::NONE);
             s.save(out.join("large-next-light.png"));
+            editing(&out, &root);
+            bars(&out, &root);
             let mut s = Stage::new(&root.join("full"), &mock, Theme::Dark, true, vec2(2560.0, 1400.0));
             s.scale = 1.0;
             s.save(out.join("full-home-dark.png"));

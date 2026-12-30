@@ -61,6 +61,12 @@ pub struct Shelf {
     pub by: Vec<Named>,
     pub cover: Option<Covers>,
     pub count: Option<usize>,
+    /// Whose playlist it is. Not kept for the next start, because Spotify tells it again.
+    #[serde(skip)]
+    pub owner: Option<Text>,
+    /// Others may change it too.
+    #[serde(skip)]
+    pub shared: bool,
 }
 
 impl Shelf {
@@ -74,6 +80,8 @@ impl Shelf {
             by: vec![],
             cover: None,
             count: None,
+            owner: None,
+            shared: false,
         }
     }
 
@@ -161,10 +169,14 @@ raw!(RawTrack {
     uri: String, name: String, duration_ms: u64, explicit: bool, is_playable: Option<bool>, is_local: bool,
     artists: Vec<RawArtist>, album: Option<RawAlbum>, show: Option<RawAlbum>, images: Vec<RawImage>, added_at: String,
 });
-raw!(RawOwner { display_name: String });
+raw!(RawOwner { id: String, display_name: String });
+raw!(RawAccount { id: String });
+raw!(RawOriginal { uri: String });
+raw!(RawPlace { uri: String, linked_from: Option<RawOriginal> });
+raw!(RawPlaceItem { item: Option<RawPlace>, track: Option<RawPlace> });
 raw!(RawCount { total: Option<usize> });
 raw!(RawPlaylist {
-    id: Option<String>, name: String, images: Vec<RawImage>, owner: RawOwner,
+    id: Option<String>, name: String, images: Vec<RawImage>, owner: RawOwner, collaborative: bool,
     items: RawCount, tracks: RawCount,
 });
 raw!(RawSavedTrack { track: Option<RawTrack>, added_at: String });
@@ -316,6 +328,8 @@ impl RawAlbum {
             by,
             cover: covers(&self.images),
             count: self.total_tracks,
+            owner: None,
+            shared: false,
         })
     }
 }
@@ -330,6 +344,8 @@ impl RawArtist {
             by: Vec::new(),
             cover: covers(&self.images),
             count: None,
+            owner: None,
+            shared: false,
         })
     }
 }
@@ -344,6 +360,8 @@ impl RawPlaylist {
             by: Vec::new(),
             cover: covers(&self.images),
             count: self.items.total.or(self.tracks.total),
+            owner: (!self.owner.id.is_empty()).then(|| self.owner.id.into()),
+            shared: self.collaborative,
         })
     }
 }

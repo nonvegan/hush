@@ -64,7 +64,8 @@ known vulnerability. To do that here: `cargo install cargo-audit`, then `cargo a
 | `src/lyrics.rs` | Lyrics from LRCLIB |
 | `src/update.rs` | Looking for a newer release, and installing it |
 | `src/media.rs` | The media keys |
-| `src/taskbar.rs`, `taskbar/` | The buttons below the preview on the Windows taskbar, and the calls to Windows for them |
+| `src/taskbar.rs`, `taskbar/` | The buttons below the preview on the Windows taskbar, and the calls to Windows for them and for the sound |
+| `src/hearing.rs` | What the bars on the cover hear: how loud the notes are |
 | `src/window.rs`, `src/tray.rs` | The window, and the icon that stays when it is closed |
 | `src/instance.rs`, `src/startup.rs` | Running once, and starting with Windows |
 | `packaging/` | The installers for Windows and Mac |

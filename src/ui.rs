@@ -11,6 +11,7 @@ mod bar;
 mod cards;
 mod days;
 mod design;
+mod edit;
 mod lists;
 mod lyrics;
 pub(crate) mod mini;
@@ -18,6 +19,8 @@ mod motion;
 mod pages;
 mod player;
 mod playing;
+mod pulse;
+mod settings;
 mod top;
 mod wheel;
 mod widgets;
@@ -64,6 +67,9 @@ pub(crate) struct List {
     fresh: HashSet<usize>,
     pub failed: Option<Error>,
     pub since: Instant,
+    /// How many changes are on their way, and until when answers may be from before them.
+    busy: usize,
+    settling: Option<Instant>,
     /// Nothing is asked for before this moment, after `tries` failures in a row.
     hold: Option<Instant>,
     tries: u32,
@@ -78,6 +84,8 @@ impl Default for List {
             fresh: HashSet::new(),
             failed: None,
             since: Instant::now(),
+            busy: 0,
+            settling: None,
             hold: None,
             tries: 0,
         }
@@ -116,9 +124,27 @@ pub(crate) enum Page {
 pub(crate) enum Part {
     General,
     Design,
-    Computer,
+    Playback,
     Privacy,
     Help,
+}
+
+impl Page {
+    /// Whether it is the same place, even if more is known about it by now.
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::List(one, _), Self::List(two, _)) => one == two,
+            _ => self == other,
+        }
+    }
+
+    /// The artist whose picture is still missing.
+    fn faceless(&mut self) -> Option<(&Text, &mut Option<crate::model::Covers>)> {
+        match self {
+            Self::List(Source::Artist(id), Some(shelf)) if shelf.cover.is_none() => Some((id, &mut shelf.cover)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -143,6 +169,7 @@ pub(crate) struct Words {
 }
 
 /// What a click asks for. Collected while drawing, carried out after.
+#[derive(Clone)]
 pub(crate) enum Act {
     Open(Page),
     Play(Source, usize),
@@ -154,6 +181,19 @@ pub(crate) enum Act {
     Unfold(days::Name),
     Enqueue(Text),
     Save(Text, bool),
+    /// Adds a song to the end of a playlist.
+    AddTo(Text, Text),
+    /// Takes the song at a place out of a playlist.
+    TakeOut(Text, usize),
+    /// Gives a song in a playlist another place.
+    Shift(Text, usize, usize),
+    /// A song is being dragged from here.
+    Carry(edit::Carry),
+    /// Asks for something before a playlist is changed, or no longer.
+    Ask(edit::Ask),
+    Dismiss,
+    /// Has the whole library of playlists fetched, to choose from.
+    AllPlaylists,
     Link(String),
     /// Shows this in place of the open page.
     Instead(Page),
@@ -276,6 +316,7 @@ pub struct App {
     pub(crate) devices: Option<Vec<Device>>,
     pub(crate) pick_device: bool,
     pub(crate) saved: HashMap<Text, bool>,
+    pub(crate) edits: edit::Edits,
     pub(crate) words: Option<Words>,
     /// Lyrics of the last songs, only while Hush runs.
     heard: Vec<(Text, Lyrics)>,
@@ -283,6 +324,7 @@ pub struct App {
     motion: motion::Motion,
     wheel: wheel::Wheel,
     pub(crate) mini: mini::Mini,
+    pub(crate) pulse: pulse::Pulse,
     pub(crate) part: Part,
     /// The main colour, on its way from one cover to the next.
     tint: Option<[f32; 3]>,
@@ -358,12 +400,14 @@ impl App {
             devices: None,
             pick_device: false,
             saved: HashMap::new(),
+            edits: Default::default(),
             words: None,
             heard: Vec::new(),
             follow: Default::default(),
             motion: Default::default(),
             wheel: Default::default(),
             mini: Default::default(),
+            pulse: Default::default(),
             part: Part::General,
             tint: None,
             mixing: Default::default(),
@@ -469,6 +513,11 @@ impl App {
                 self.lists.clear();
                 self.saved.clear();
                 self.heard.clear();
+                self.edits.account = None;
+                self.edits.mine = None;
+                if self.edits.ask == Some(edit::Ask::Allow) {
+                    self.edits.ask = None;
+                }
                 // For the home page, also if the window isn't open yet.
                 self.want(&Source::Playlists, 0..1);
                 self.want(&Source::Albums, 0..1);
@@ -518,9 +567,15 @@ impl App {
             }
             Msg::Saved(uri, saved) => drop(self.saved.insert(uri, saved)),
             Msg::SaveFailed(uri, before, error) => {
+                // A playlist that couldn't be deleted is still there.
+                if uri.starts_with("spotify:playlist:") {
+                    self.lists.remove(&Source::Playlists);
+                }
                 self.saved.insert(uri, before);
                 self.say(error.to_string());
             }
+            Msg::Account(account) => self.known(ctx, account),
+            Msg::Changed(change, result) => self.changed(change, result),
             Msg::Queued => self.requeue(),
             Msg::Lyrics(uri, found) => {
                 if let Ok(lyrics) = &found {
@@ -532,6 +587,13 @@ impl App {
                 }
                 if self.words.as_ref().is_some_and(|w| w.uri == uri) {
                     self.words = Some(Words { uri, found: Some(found), asked: Instant::now() });
+                }
+            }
+            Msg::Portrait(id, portrait) => {
+                for (artist, cover) in self.views.iter_mut().filter_map(|view| view.page.faceless()) {
+                    if *artist == id {
+                        *cover = Some(portrait.clone());
+                    }
                 }
             }
             Msg::Picture(picture) => {
@@ -563,6 +625,7 @@ impl App {
         self.allowing = None;
         self.lists.clear();
         self.saved.clear();
+        self.edits = Default::default();
         self.words = None;
         self.heard.clear();
         self.lines.clear();
@@ -650,6 +713,9 @@ impl App {
         {
             return;
         }
+        if self.lists.get(&chunk.source).is_some_and(List::settling) {
+            return;
+        }
         if let Source::Search(query, _) = &chunk.source
             && **query == *self.query.trim()
         {
@@ -674,6 +740,7 @@ impl App {
         if !chunk.items.is_empty() && end < page_end.min(chunk.total) {
             self.engine.load(Job::Chunk(chunk.source.clone(), end));
         }
+        let library = chunk.source == Source::Playlists;
         let list = self.lists.entry(chunk.source).or_default();
         list.failed = None;
         list.hold = None;
@@ -685,6 +752,13 @@ impl App {
         for (slot, item) in list.slots.iter_mut().skip(chunk.offset).zip(chunk.items) {
             *slot = Some(item);
         }
+        if library {
+            // Whose playlists these are.
+            if self.edits.account.is_none() {
+                self.engine.load(Job::Account);
+            }
+            self.count_mine();
+        }
     }
 
     /// Makes sure these rows are loaded or on their way.
@@ -692,7 +766,7 @@ impl App {
         let page = source.page();
         let list = self.lists.entry(source.clone()).or_default();
         let hopeless = list.failed.as_ref().is_some_and(|e| e.pause(0).is_none());
-        if hopeless || list.hold.is_some_and(|until| Instant::now() < until) {
+        if hopeless || list.settling() || list.hold.is_some_and(|until| Instant::now() < until) {
             return;
         }
         let end = rows.end.min(list.total.unwrap_or(1)).max(1);
@@ -739,9 +813,15 @@ impl App {
         self.views[at].selected = None;
     }
 
-    pub(crate) fn open(&mut self, page: Page) {
+    pub(crate) fn open(&mut self, mut page: Page) {
+        if let Some((id, cover)) = page.faceless() {
+            *cover = self.portrait(id);
+        }
         if self.view().page == page {
             return;
+        }
+        if let Some((id, _)) = page.faceless() {
+            self.engine.load(Job::Portrait(id.clone()));
         }
         self.leaving = false;
         if page == Page::Settings {
@@ -759,6 +839,14 @@ impl App {
             self.views.remove(0);
         }
         self.at = self.views.len() - 1;
+    }
+
+    /// The picture of an artist whose page was open before.
+    fn portrait(&self, id: &Text) -> Option<crate::model::Covers> {
+        self.views.iter().find_map(|view| match &view.page {
+            Page::List(Source::Artist(artist), Some(shelf)) if artist == id => shelf.cover.clone(),
+            _ => None,
+        })
     }
 
     /// Opens one of the two views of the song that is playing, or goes back if it is open.
@@ -845,7 +933,7 @@ impl App {
                 Act::MiniCover => self.mini_cover(ctx),
                 Act::Words => self.words = None,
                 Act::ThisComputer => {
-                    self.part = Part::Computer;
+                    self.part = Part::Playback;
                     self.open(Page::Settings);
                 }
                 Act::Select(index) => {
@@ -862,6 +950,14 @@ impl App {
                     self.say("Added to the queue");
                 }
                 Act::Save(uri, saved) => self.save(uri, saved),
+                Act::AddTo(..) | Act::TakeOut(..) | Act::Shift(..) | Act::Ask(_) if !self.may_change(&act) => {}
+                Act::AddTo(list, song) => self.add_to(list, song),
+                Act::TakeOut(list, at) => self.take_out(list, at),
+                Act::Shift(list, from, to) => self.shift(list, from, to),
+                Act::Ask(ask) => self.question(ask),
+                Act::Dismiss => self.dismiss(),
+                Act::Carry(carry) => self.edits.carry = Some(carry),
+                Act::AllPlaylists => self.want(&Source::Playlists, 0..usize::MAX),
                 Act::Instead(page) => {
                     if let Page::List(source, _) = &page {
                         self.freshen(source);
@@ -1129,6 +1225,9 @@ impl App {
             }
         }
 
+        if !typing && hit(command, Key::Z) {
+            self.undo();
+        }
         // The list answers to the arrows even while the search field has the cursor.
         let searching = typing && self.view().page == Page::Search;
         let focused = ctx.memory(|m| m.focused()).is_some();
@@ -1146,6 +1245,20 @@ impl App {
             let selected = self.view().selected;
             let mut target = None;
             let row = selected.unwrap_or(0);
+            // Before the arrows on their own, which don't care about Alt.
+            if let Some(list) = self.editable(&source).filter(|_| !typing && !focused && selected.is_some()) {
+                for (key, to) in [(Key::ArrowUp, row.checked_sub(1)), (Key::ArrowDown, Some(row + 1))] {
+                    if hit(Modifiers::ALT, key)
+                        && let Some(to) = to.filter(|to| *to <= last)
+                    {
+                        self.run(ctx, vec![Act::Shift(list.clone(), row, to)]);
+                        self.reveal = true;
+                    }
+                }
+                if hit(Modifiers::NONE, Key::Delete) {
+                    self.run(ctx, vec![Act::TakeOut(list, row)]);
+                }
+            }
             for (key, to) in [
                 (Key::ArrowDown, selected.map_or(0, |s| s + columns)),
                 (Key::ArrowUp, if row >= columns { row - columns } else { row }),
@@ -1340,7 +1453,10 @@ impl App {
                 self.run(&ctx, acts);
             }
             Stage::Open => {
-                self.keys(&ctx);
+                // A question takes the keys.
+                if self.edits.ask.is_none() {
+                    self.keys(&ctx);
+                }
                 self.search(&ctx);
                 self.start_waiting();
                 self.catch_up();
@@ -1355,6 +1471,7 @@ impl App {
                 self.columns = 1;
                 self.divide(ui, &mut acts);
                 self.run(&ctx, acts);
+                self.dialog(ui);
             }
         }
         self.show_toast(&ctx);

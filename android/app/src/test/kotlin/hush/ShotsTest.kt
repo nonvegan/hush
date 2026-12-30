@@ -119,6 +119,12 @@ class ShotsTest {
         hush.visit(place.place)
         wait { hush.rows(Hush.listing(place.place)).total != null }
         shot("$look-playlist")
+        val song = hush.rows(Hush.listing(place.place)).slots[2] as uniffi.hush_android.Entry.Song
+        val artist = song.song.artists.first()
+        hush.visit(place(uniffi.hush_android.PlaceKind.ARTIST, artist, null))
+        wait { artist.id in hush.portraits }
+        shot("$look-artist")
+        assertTrue(hush.back())
         hush.play(Hush.listing(place.place), 2)
         wait { hush.now?.playing == true }
         assertEquals("spotify:playlist:${place.place.id}", hush.now?.context)

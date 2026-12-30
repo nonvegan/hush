@@ -172,6 +172,8 @@ impl App {
                     saved,
                     solo: false,
                     enter: false,
+                    mine: self.edits.mine.as_deref(),
+                    list: None,
                     show: Show::fitting(0.0, &Source::Queue),
                 };
                 menu(&response, track, &row, &mut wanted);

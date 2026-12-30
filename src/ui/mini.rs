@@ -497,6 +497,7 @@ impl App {
             }
             art.growing(ui, aside(1.0 - show.came), last, show.cover.as_ref(), radius);
         });
+        self.pulse(ui, rect, radius);
         let response = widgets::press(ui, rect, Id::unique("poster"));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         widgets::focus(ui, &response, p);

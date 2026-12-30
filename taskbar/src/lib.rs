@@ -1,8 +1,11 @@
-//! The buttons below the preview of a window on the Windows taskbar.
+//! The buttons below the preview of a window on the Windows taskbar, and a name in the volume mixer.
 //!
-//! No library that Hush uses can do this, so this part calls Windows directly, which Rust can't check.
+//! No library that Hush uses can do these, so this part calls Windows directly, which Rust can't check.
 //! It is apart from the rest and as small as possible, so that the rest can go on forbidding that.
 #![cfg(windows)]
+
+pub mod capture;
+pub mod sound;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

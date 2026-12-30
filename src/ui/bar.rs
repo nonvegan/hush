@@ -114,6 +114,7 @@ impl App {
         if cover.clicked() {
             acts.push(if self.large() { Act::Leave } else { Act::NowPlaying });
         }
+        super::lists::menu_now(&cover, track, self.liked(), self.edits.mine.as_deref(), acts);
         let left = square.right() + 13.0;
         let room = (area.right() - left - if wide { 40.0 } else { 0.0 }).max(20.0);
         let mut title = widgets::text(ui, pos2(left, middle - 9.0), "", 13.5, 550.0, p.text, room);
@@ -329,6 +330,8 @@ pub(crate) fn album_page(album: &Named, cover: Option<crate::model::Covers>, by:
         by: by.to_vec(),
         cover,
         count: None,
+        owner: None,
+        shared: false,
     };
     Page::List(Source::Album(album.id.clone()), Some(shelf))
 }
@@ -342,6 +345,8 @@ pub(crate) fn artist_page(artist: &Named) -> Page {
         by: Vec::new(),
         cover: None,
         count: None,
+        owner: None,
+        shared: false,
     };
     Page::List(Source::Artist(artist.id.clone()), Some(shelf))
 }

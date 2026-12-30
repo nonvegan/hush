@@ -6,6 +6,8 @@ pub mod cache;
 pub mod clock;
 pub mod config;
 pub mod engine;
+#[cfg(feature = "desktop")]
+pub mod hearing;
 pub mod instance;
 pub mod lyrics;
 #[cfg(any(test, feature = "mock"))]

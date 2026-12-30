@@ -2,7 +2,7 @@
 
 ## Spotify stays at "Connecting to Hush"
 
-Look at Settings → This computer. It says when Soloist couldn't sign in, and why:
+Look at Settings → Playback. It says when Soloist couldn't sign in, and why:
 
 - **It couldn't reach Spotify.** The key is fine. A VPN, an antivirus program or IPv6 that is on but doesn't work can
   cause this.

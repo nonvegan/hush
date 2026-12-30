@@ -141,6 +141,57 @@ pub enum Start {
     Songs(Vec<Text>),
 }
 
+/// Who is signed in, and what they allowed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub id: Text,
+    /// Whether Hush may change playlists.
+    pub changes: bool,
+}
+
+/// What can be done to a playlist. Places are counted from 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// At the end, if there is no place.
+    Add {
+        to: Text,
+        song: Text,
+        at: Option<usize>,
+    },
+    Remove {
+        from: Text,
+        song: Text,
+        at: usize,
+    },
+    /// `to` is the place that it has afterwards.
+    Move {
+        list: Text,
+        song: Text,
+        from: usize,
+        to: usize,
+    },
+    Rename {
+        list: Text,
+        name: Text,
+    },
+    Create {
+        name: Text,
+    },
+}
+
+impl Change {
+    /// The playlist that it is about, if there is one already.
+    pub fn list(&self) -> Option<&Text> {
+        match self {
+            Self::Add { to: list, .. }
+            | Self::Remove { from: list, .. }
+            | Self::Move { list, .. }
+            | Self::Rename { list, .. } => Some(list),
+            Self::Create { .. } => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Holds {
     /// Short pause for every call after "too many requests".
@@ -158,6 +209,8 @@ pub struct Api {
     diary: Mutex<Vec<Track>>,
     /// Playlists that Spotify doesn't show to other apps, so that it isn't asked over and over.
     unreadable: Mutex<HashSet<Text>>,
+    /// The id of the account, once it was asked for.
+    who: Mutex<Option<Text>>,
 }
 
 impl Api {
@@ -169,6 +222,7 @@ impl Api {
             recents: Mutex::default(),
             diary: Mutex::default(),
             unreadable: Mutex::default(),
+            who: Mutex::default(),
         }
     }
 
@@ -434,9 +488,9 @@ impl Api {
     }
 
     /// The name and the cover of a playlist, an album or an artist.
-    fn shelf(&self, uri: &str) -> Result<Shelf, Error> {
+    pub fn shelf(&self, uri: &str) -> Result<Shelf, Error> {
         let shelf = if let Some(id) = uri.strip_prefix("spotify:playlist:") {
-            let fields = net::encode("id,name,images,owner(display_name),items(total),tracks(total)");
+            let fields = net::encode("id,name,images,collaborative,owner(id,display_name),items(total),tracks(total)");
             match self.get::<RawPlaylist>(&format!("playlists/{id}?fields={fields}")).map(RawPlaylist::shelf) {
                 Ok(Some(shelf)) if !shelf.name.is_empty() => Some(shelf),
                 // Spotify's own mixes, which the API pretends not to know.
@@ -546,6 +600,86 @@ impl Api {
 
     pub fn transfer(&self, device: &str) -> Result<(), Error> {
         self.act(Method::Put, "me/player", Some(json!({ "device_ids": [device] })))
+    }
+
+    pub fn account(&self) -> Result<Account, Error> {
+        let raw: RawAccount = self.get("me")?;
+        if raw.id.is_empty() {
+            return Err(Error::Unreadable);
+        }
+        let id = Text::from(raw.id);
+        *self.who.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
+        Ok(Account { id, changes: self.may_change() })
+    }
+
+    fn may_change(&self) -> bool {
+        !auth::CHANGE.iter().any(|scope| self.session.lacks(scope))
+    }
+
+    /// Goes on with what an earlier session of the same account knew. Returns false, and knows nothing,
+    /// if it isn't certain that it is the same.
+    pub fn succeed(&self, before: &Self) -> bool {
+        let who = before.who.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if who.is_none() || self.account().ok().map(|now| now.id) != who {
+            return false;
+        }
+        let diary = before.diary.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.recall(before.recents(), diary.into_iter().map(Item::Track).collect());
+        true
+    }
+
+    /// Carries out a change. A new playlist is returned.
+    pub fn change(&self, change: &Change) -> Result<Option<Shelf>, Error> {
+        self.session.token(None)?;
+        if !self.may_change() {
+            return Err(Error::Permission);
+        }
+        match change {
+            Change::Add { to, song, at } => {
+                let mut body = json!({ "uris": [&**song] });
+                if let Some(at) = at {
+                    body["position"] = json!(at);
+                }
+                self.act(Method::Post, &format!("playlists/{to}/items"), Some(body))?;
+            }
+            Change::Remove { from, song, at } => {
+                let song = self.there(from, song, *at)?;
+                // With its place, or every copy of it would go.
+                let body = json!({ "items": [{ "uri": song, "positions": [at] }] });
+                self.act(Method::Delete, &format!("playlists/{from}/items"), Some(body))?;
+            }
+            Change::Move { list, song, from, to } => {
+                self.there(list, song, *from)?;
+                // Spotify counts the place before the song is taken away.
+                let before = if to > from { to + 1 } else { *to };
+                let body = json!({ "range_start": from, "range_length": 1, "insert_before": before });
+                self.act(Method::Put, &format!("playlists/{list}/items"), Some(body))?;
+            }
+            Change::Rename { list, name } => {
+                self.act(Method::Put, &format!("playlists/{list}"), Some(json!({ "name": &**name })))?;
+            }
+            Change::Create { name } => {
+                let body = json!({ "name": &**name, "public": false });
+                let raw: RawPlaylist = serde_json::from_slice(&self.call(Method::Post, "me/playlists", Some(&body))?)
+                    .map_err(|_| Error::Unreadable)?;
+                return raw.shelf().map(Some).ok_or(Error::Unreadable);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Makes sure that the song still has this place, because the playlist may have been changed on
+    /// another device. Returns the name that the playlist knows it by, which is another one if Spotify
+    /// plays a different copy in this country.
+    fn there(&self, list: &str, song: &str, at: usize) -> Result<String, Error> {
+        let fields = net::encode("items(item(uri,linked_from(uri)),track(uri,linked_from(uri)))");
+        let page: RawPage<RawPlaceItem> =
+            self.get(&format!("playlists/{list}/items?limit=1&offset={at}&fields={fields}"))?;
+        let found = page.items.into_iter().flatten().next().and_then(|raw| raw.item.or(raw.track));
+        match found {
+            Some(found) if found.uri == song => Ok(found.linked_from.map_or(found.uri, |original| original.uri)),
+            _ => Err(Error::Changed),
+        }
     }
 
     pub fn enqueue(&self, uri: &str) -> Result<(), Error> {

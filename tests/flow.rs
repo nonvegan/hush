@@ -386,7 +386,15 @@ fn the_next_start_shows_lists_and_covers_before_spotify_answers() {
     let world = start(true);
     let (old, new) = both(&world, &Source::Playlists);
     assert!(old.old && !new.old, "shown at once, and still asked for");
-    assert_eq!((old.total, &old.items), (first.total, &first.items));
+    // Whose playlists they are isn't kept.
+    let bare = |items: &[Item]| -> Vec<Item> {
+        let bare = |item: &Item| match item {
+            Item::Shelf(shelf) => Item::Shelf(hush::model::Shelf { owner: None, ..shelf.clone() }),
+            other => other.clone(),
+        };
+        items.iter().map(bare).collect()
+    };
+    assert_eq!((old.total, old.items), (first.total, bare(&first.items)));
     picture(&world, &cover);
     assert_eq!(world.requests("i.scdn.co").len(), asked, "the cover came from disk");
     assert!(!both(&world, &search).0.old, "searches are never kept");
@@ -483,4 +491,44 @@ fn where_music_was_played_from_is_remembered_beyond_the_last_songs() {
     drop(world);
     // Something may still be being kept in there.
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn allowing_more_keeps_what_the_same_account_played_and_nothing_of_another() {
+    let mut world = World::signed_in("more");
+    let songs = |world: &World| {
+        world.engine.load(Job::Chunk(Source::Played, 0));
+        world.wait(|m| match m {
+            Msg::Chunk(chunk) if chunk.source == Source::Played && !chunk.old => Some(chunk.total),
+            _ => None,
+        })
+    };
+    let again = |world: &mut World| {
+        world.engine.sign_in(ID, true);
+        let link = world.wait(|m| if let Msg::LoginLink(l) = m { Some(l) } else { None });
+        let query = link.split_once('?').unwrap().1;
+        let host = field(query, "redirect_uri").trim_start_matches("http://").trim_end_matches("/callback").to_owned();
+        browse(&host, &format!("/callback?code=the-code&state={}", field(query, "state")));
+        world.wait(|m| matches!(m, Msg::SignedIn(_)).then_some(()));
+    };
+    let one = |r: &Request| {
+        let body = r#"{"items":[{"played_at":"2099-01-01T10:00:00.000Z","context":null,
+            "track":{"uri":"spotify:track:t1","name":"Song","album":{"id":"a1","name":"Album"}}}]}"#;
+        r.path.contains("recently-played").then(|| (200, vec![], body.into()))
+    };
+    assert_eq!(songs(&world), 50);
+    world.engine.load(Job::Account);
+    world.wait(|m| matches!(m, Msg::Account(_)).then_some(()));
+    world.mock.script(one);
+    again(&mut world);
+    assert_eq!(songs(&world), 51);
+
+    world.engine.load(Job::Account);
+    world.wait(|m| matches!(m, Msg::Account(_)).then_some(()));
+    world.mock.script(move |r| match r.path.ends_with("v1/me") {
+        true => Some((200, vec![], br#"{"id":"somebody"}"#.to_vec())),
+        false => one(r),
+    });
+    again(&mut world);
+    assert_eq!(songs(&world), 1);
 }

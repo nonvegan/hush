@@ -60,6 +60,8 @@ pub enum Error {
     /// The developer account's quota is used up. Seconds to wait.
     Quota(u64),
     Status(u16, String),
+    /// The playlist isn't what it was when this was asked for. Nothing was done.
+    Changed,
     /// Spotify answered with something this app does not understand.
     Unreadable,
     /// The address is not one of Spotify's. Nothing was sent.
@@ -98,6 +100,7 @@ impl fmt::Display for Error {
             ),
             Self::Status(code, why) if why.is_empty() => write!(f, "Spotify answered with error {code}."),
             Self::Status(code, why) => write!(f, "Spotify answered with error {code}: {why}"),
+            Self::Changed => f.write_str("The playlist was changed somewhere else. Try again."),
             Self::Unreadable => f.write_str("Spotify sent an answer this app can't read."),
             Self::Blocked => f.write_str("Blocked a request to an address that isn't Spotify's."),
         }

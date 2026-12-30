@@ -17,8 +17,11 @@ Your library, search, the queue and what is playing. No recommendations, no podc
 - **Fast.** A native program written in Rust, not a website in a window. Lists you have seen before open at once.
 - **Your music first.** Home shows what you play most and what you played last, then your playlists and albums.
   Pin what you want at the top.
+- **Your playlists, to change.** Add songs, remove them, drag them to another place, and make new playlists.
 - **Your colour** for the play button and everything that is on, or the one of the cover.
 - **Lyrics** that follow the song, if you turn them on.
+- **Bars on the large cover** that move with the music, if you turn them on. They follow the sound on Windows, when the
+  music plays on that computer.
 - **Buttons on the taskbar** of Windows: like, previous, play and next, below the preview of the window.
 - **A small window** that stays on top of your other programs, with the song and, if you like, the lyrics, in a quiet
   colour from the cover. Its controls appear under the pointer.
@@ -82,9 +85,9 @@ Without this, Hush controls Spotify on your other devices. With it, this compute
 1. On Windows, tick **Soloist** in the installer, which then downloads it from Spotify. Or do it yourself:
    [download it](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates) and unpack it into
    `%LOCALAPPDATA%\Programs\Soloist`, on Mac and Linux into `~/.local/bin`. Hush opens that folder for you in Settings →
-   This computer.
+   Playback.
 2. Create a Soloist API key on the [dashboard](https://developer.spotify.com/dashboard/soloist).
-3. In Settings → This computer, choose **Turn on** and paste the key.
+3. In Settings → Playback, turn on **Play on this computer** and paste the key.
 4. Once only: in a Spotify app on the same network, open the device list and choose **Hush**.
 
 It doesn't connect? See [Help](docs/help.md).
@@ -126,6 +129,9 @@ This opens the real window with a made-up library. It makes no sound and contact
 | `L` | Save or remove the current song |
 | `Q` | Add the chosen song to the queue |
 | `S`, `R` | Shuffle, repeat |
+| `Alt ↑` `Alt ↓` | Move the chosen song in a playlist of yours |
+| `Delete` | Remove the chosen song from a playlist of yours |
+| `Ctrl Z` | Take the last change to a playlist back |
 | `N` | Large cover with what comes next, and back |
 | `K` | Lyrics, and back. There, `↑` `↓` go to the line before or after |
 | `P` | Small window that stays on top of others, and back |

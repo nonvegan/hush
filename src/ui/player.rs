@@ -84,12 +84,15 @@ impl App {
         };
         let mut art = Art { covers: &mut self.covers, engine: &self.engine, p };
         art.square(ui, rect, track.cover.as_ref(), radius);
+        self.pulse(ui, rect, radius);
+        let Some(track) = &self.now.track else { return };
         let response = widgets::press(ui, rect, Id::unique("poster"));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         widgets::focus(ui, &response, p);
         if response.clicked() {
             acts.push(if self.large() { Act::Leave } else { Act::NowPlaying });
         }
+        super::lists::menu_now(&response, track, self.liked(), self.edits.mine.as_deref(), acts);
     }
 
     fn deck(&mut self, ui: &mut Ui, area: Rect, acts: &mut Vec<Act>, p: Palette) {

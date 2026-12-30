@@ -119,6 +119,19 @@ impl Home {
         }
     }
 
+    /// How loud it was last.
+    fn volume(&self) -> Option<u8> {
+        fs::read_to_string(self.data.join(VOLUME)).ok()?.trim().parse().ok().filter(|volume| *volume <= 100)
+    }
+
+    /// Soloist doesn't remember how loud it was, so this is for its next start.
+    pub fn keep_volume(&self, volume: u8) {
+        if self.volume() != Some(volume) {
+            // Fails once the folder has been erased, and then nothing should be kept.
+            let _ = fs::write(self.data.join(VOLUME), volume.to_string());
+        }
+    }
+
     /// Hands the key to Soloist through a pipe. It never appears in a command line, and
     /// this app keeps no copy. Soloist only stores it: whether Spotify accepts the key shows
     /// when an account is connected.
@@ -203,12 +216,17 @@ impl Home {
         Some((address.filter(Ipv4Addr::is_loopback).unwrap_or(Ipv4Addr::LOCALHOST), port).into())
     }
 
+    /// The number of the process that Soloist left in this folder.
+    pub fn process(&self) -> Option<u32> {
+        let pid = fs::read_to_string(self.data.join("soloist.pid")).ok()?;
+        pid.split_whitespace().next()?.parse().ok()
+    }
+
     /// Ends a Soloist that a crashed or closed Hush left behind in this folder. It would keep
     /// the folder to itself, and nothing could turn it off.
     fn evict(&self) {
-        let pid = fs::read_to_string(self.data.join("soloist.pid")).unwrap_or_default();
         let answers = || self.address().is_some_and(|a| connect(a, Duration::from_millis(300)).is_ok());
-        if let Some(pid) = pid.split_whitespace().next().and_then(|p| p.parse::<u32>().ok())
+        if let Some(pid) = self.process()
             && end_leftover(pid)
         {
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -246,6 +264,10 @@ impl Home {
             // because the log can also name what is being played.
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // By itself it starts at 40 every time.
+        if let Some(volume) = self.volume() {
+            command.args(["--initial-volume", &volume.to_string()]);
+        }
         if !self.data.join(PAIRED).exists() {
             command.arg("--verbose");
         }
@@ -322,6 +344,9 @@ const KEY_SAVED: &str = "hush-key-saved";
 const ADDRESS: &str = "hush-address";
 /// Left in Soloist's folder once an account has been connected.
 const PAIRED: &str = "hush-paired";
+
+/// How loud Soloist was last, from 0 to 100.
+const VOLUME: &str = "hush-volume";
 
 /// What Soloist's log says about signing in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -561,6 +586,51 @@ pub fn run(
     status(ended);
 }
 
+/// Has the volume mixer of Windows show Soloist's sound as Hush, which it belongs to. Otherwise it
+/// stands there as "soloist", without an icon.
+struct Mixer {
+    process: u32,
+    next: Option<Instant>,
+    tries: u8,
+}
+
+impl Mixer {
+    fn new(process: u32) -> Self {
+        Self { process, next: None, tries: 0 }
+    }
+
+    /// Begins again with every song, because another device begins without a name.
+    fn hear(&mut self, event: &Event, now: Instant) {
+        if let Event::State { playing, .. } = event {
+            (self.next, self.tries) = (playing.then(|| now + Duration::from_millis(300)), 0);
+        }
+    }
+
+    /// Windows knows of the sound only once there is some, and what is there first can be gone again
+    /// when the song begins. So this doesn't stop at the first success.
+    fn work(&mut self, now: Instant, mut name: impl FnMut(u32)) {
+        if self.next.is_none_or(|next| now < next) {
+            return;
+        }
+        name(self.process);
+        self.tries += 1;
+        self.next = (self.tries < 15).then(|| now + Duration::from_secs(1));
+    }
+}
+
+/// Gives the sound of a process its name. The name lasts as long as what this returns.
+#[cfg(all(windows, feature = "desktop"))]
+fn namer() -> impl FnMut(u32) {
+    let icon = std::env::current_exe().unwrap_or_default();
+    let mut label = hush_taskbar::sound::Label::new(DEVICE, &icon.to_string_lossy());
+    move |process| label.give(process)
+}
+
+#[cfg(not(all(windows, feature = "desktop")))]
+fn namer() -> impl FnMut(u32) {
+    |_| ()
+}
+
 /// Returns nothing if Soloist opens no port within `patience`, or ends without having opened one.
 #[allow(clippy::too_many_arguments)]
 fn listen(
@@ -575,6 +645,8 @@ fn listen(
 ) -> Option<Status> {
     let mut pairing = Pairing::default();
     let mut told = Status::Starting;
+    let mut mixer = Mixer::new(child.id());
+    let mut name = namer();
     let mut exited = || {
         let code = child.try_wait().ok()??;
         Some(match code.code() {
@@ -626,9 +698,11 @@ fn listen(
                 told = now.clone();
                 status(now);
             }
+            mixer.work(Instant::now(), &mut name);
             match socket.read() {
                 Ok(Message::Text(text)) => {
                     for e in parse(&text) {
+                        mixer.hear(&e, Instant::now());
                         if let Event::SignedIn(yes) = e {
                             pairing.signed_in(yes);
                             connected = true;
@@ -893,6 +967,46 @@ fn heard(entity: Entity) -> Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sound_gets_its_name_once_there_is_some() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let state = |playing| Event::State {
+            track: None,
+            playing,
+            position: Position::default(),
+            volume: 40,
+            shuffle: false,
+            repeat: "off".into(),
+        };
+        let asked = std::cell::Cell::new(0);
+        let name = |process| {
+            assert_eq!(process, 7);
+            asked.set(asked.get() + 1);
+        };
+        let mut mixer = Mixer::new(7);
+        mixer.hear(&state(false), at(0));
+        mixer.work(at(5000), name);
+        assert_eq!(asked.get(), 0, "nothing plays");
+        mixer.hear(&state(true), at(5000));
+        mixer.work(at(5100), name);
+        assert_eq!(asked.get(), 0, "too early");
+        mixer.work(at(5400), name);
+        mixer.work(at(5500), name);
+        assert_eq!(asked.get(), 1, "once a second");
+        mixer.work(at(6500), name);
+        assert_eq!(asked.get(), 2, "what was there first may be gone");
+        mixer.hear(&state(false), at(6600));
+        mixer.work(at(9000), name);
+        assert_eq!(asked.get(), 2, "it is paused");
+        // With the next song again, but not forever.
+        mixer.hear(&state(true), at(10_000));
+        for second in 11..60 {
+            mixer.work(at(second * 1000), name);
+        }
+        assert_eq!(asked.get(), 17);
+    }
 
     #[test]
     fn the_notes_say_nothing_about_who_you_are() {

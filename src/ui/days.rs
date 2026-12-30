@@ -1,6 +1,7 @@
 //! What was played, day by day. Songs from one place share a row, which opens to show them.
 
 use super::cards::{self, heart, sounding, what};
+use super::edit::Own;
 use super::lists::{self, Columns, INSET, Row, SONG, Show, Spot, count, menu, song};
 use super::motion;
 use super::widgets::{self, Art};
@@ -199,7 +200,7 @@ impl App {
                     open,
                     show,
                     now: &self.now,
-                    pinned: &self.config.pinned,
+                    own: Own { pinned: &self.config.pinned, mine: self.edits.mine.as_deref() },
                     saved: &self.saved,
                 };
                 look.draw(ui, rect, &mut art, acts);
@@ -226,6 +227,8 @@ impl App {
                         saved: self.saved.get(&track.uri).copied(),
                         solo: false,
                         enter: false,
+                        mine: self.edits.mine.as_deref(),
+                        list: None,
                         show,
                     };
                     song(ui, rect, Id::unique(("day song", group.name, *index)), track, &row, &mut art, acts);
@@ -251,7 +254,7 @@ struct Look<'a> {
     open: bool,
     show: Show,
     now: &'a Playing,
-    pinned: &'a [Shelf],
+    own: Own<'a>,
     saved: &'a HashMap<Text, bool>,
 }
 
@@ -356,7 +359,7 @@ impl Look<'_> {
             play(acts);
         }
         match self.shelf {
-            Some(shelf) => cards::shelf_menu(&response, shelf, self.now, self.pinned, acts),
+            Some(shelf) => cards::shelf_menu(&response, shelf, self.now, self.own, acts),
             None if single => {
                 let (source, index) = (self.group.source(), self.group.songs[0]);
                 let row = Row {
@@ -369,6 +372,8 @@ impl Look<'_> {
                     saved: self.saved.get(&first.uri).copied(),
                     solo: false,
                     enter: false,
+                    mine: self.own.mine,
+                    list: None,
                     show: self.show,
                 };
                 menu(&response, first, &row, acts);

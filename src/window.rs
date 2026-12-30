@@ -380,7 +380,11 @@ pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result
         let _ = ring.ctx.set(cc.egui_ctx.clone());
         let ctx = cc.egui_ctx.clone();
         let engine = Engine::new(net, vault, paths.clone(), move || ctx.request_repaint());
-        let app = App::new(engine, paths);
+        #[cfg_attr(not(feature = "mock"), expect(unused_mut))]
+        let mut app = App::new(engine, paths);
+        // The demo makes no sound that could be heard.
+        #[cfg(feature = "mock")]
+        app.make_up_music();
         app.setup(&cc.egui_ctx);
         Ok(Box::new(Window {
             app,

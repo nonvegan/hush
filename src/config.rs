@@ -35,6 +35,8 @@ pub struct Config {
     pub client_id: String,
     pub theme: Theme,
     pub main: Main,
+    /// Bars on the large cover that move with the music.
+    pub cover_bars: bool,
     /// Play on this computer through Spotify's own headless player.
     pub local_playback: bool,
     /// Closing the window ends Hush, instead of leaving its icon next to the clock.

@@ -5,7 +5,7 @@
 //! their own threads, newest request first, so the page you just opened never queues
 //! behind the one you left.
 
-use crate::api::{Api, Chunk, Repeat, Source, Start};
+use crate::api::{Account, Api, Change, Chunk, Repeat, Source, Start};
 use crate::auth::{Login, LoginError, Session};
 use crate::cache::Cache;
 use crate::config::Paths;
@@ -121,7 +121,12 @@ pub enum Job {
     Chunk(Source, usize),
     Saved(Text),
     Save(Text, bool),
+    Change(Change),
+    /// Who is signed in, and what they allowed.
+    Account,
     Lyrics(Box<Track>),
+    /// The picture of an artist. Songs and albums only come with the name.
+    Portrait(Text),
     /// Writes down what was played, before Spotify forgets it.
     Remember,
 }
@@ -144,8 +149,13 @@ pub enum Msg {
     PickDevice,
     Saved(Text, bool),
     SaveFailed(Text, bool, Error),
+    Account(Account),
+    /// With the playlist, if it is a new one.
+    Changed(Change, Result<Option<Shelf>, Error>),
     Queued,
     Lyrics(Text, Result<Lyrics, Error>),
+    /// The picture of the artist with this id.
+    Portrait(Text, Covers),
     Picture(Picture),
     /// True if trying again later may help.
     PictureFailed(Text, bool),
@@ -287,6 +297,7 @@ pub struct Engine {
     chores: Sender<Chore>,
     chores_done: Receiver<()>,
     saves: Sender<(Text, bool)>,
+    changes: Sender<(Arc<Api>, Change)>,
     player: Sender<Order>,
     keeper: Option<JoinHandle<()>>,
     notes: soloist::Notes,
@@ -409,6 +420,9 @@ impl Engine {
         });
         let theirs = out.clone();
         thread::spawn(move || save(&hearts, &theirs));
+        let (changes, asked) = mpsc::channel();
+        let theirs = out.clone();
+        thread::spawn(move || change(&asked, &theirs));
         let mut engine = Self {
             inbox,
             commands,
@@ -425,6 +439,7 @@ impl Engine {
             chores,
             chores_done,
             saves,
+            changes,
             player,
             keeper: None,
             notes: soloist::Notes::default(),
@@ -511,6 +526,12 @@ impl Engine {
     pub fn load(&self, job: Job) {
         match job {
             Job::Save(uri, saved) => drop(self.saves.send((uri, saved))),
+            // For the account that is there now, and no later one.
+            Job::Change(change) => {
+                if let Some(api) = current(&self.api) {
+                    let _ = self.changes.send((api, change));
+                }
+            }
             job => self.jobs.push(job),
         }
     }
@@ -584,17 +605,21 @@ impl Engine {
                             return;
                         }
                         // Asked for more permissions while signed in.
-                        if let Some(before) = current(&shared) {
+                        let before = current(&shared);
+                        if let Some(before) = &before {
                             before.retire();
                         }
                         match Session::start(net.clone(), &client_id, vault.clone(), tokens) {
                             Ok((session, place)) => {
+                                let api = Api::new(net, session);
                                 // What is there may belong to another account.
-                                cache.erase(&vault);
+                                if !before.is_some_and(|before| api.succeed(&before)) {
+                                    cache.erase(&vault);
+                                }
                                 if keep {
                                     cache.open(&vault);
                                 }
-                                enter(&shared, Api::new(net, session), place, &out, &commands);
+                                enter(&shared, api, place, &out, &commands);
                             }
                             Err(e) => {
                                 out.send(Msg::LoginFailed(format!("Could not store the session: {}", e.kind())));
@@ -654,6 +679,11 @@ impl Engine {
 
     pub fn start_player(&self, chosen: Option<PathBuf>) {
         self.order(Order::Start(chosen));
+    }
+
+    /// The player on this computer while it runs.
+    pub fn player_process(&self) -> Option<u32> {
+        self.home().process()
     }
 
     /// Whether the key given to Soloist looked like one from its page. Nothing if that isn't known.
@@ -737,6 +767,16 @@ fn save(wishes: &Receiver<(Text, bool)>, out: &Out) {
     }
 }
 
+/// Changes playlists, one change after the other: each counts places as the one before left them.
+fn change(asked: &Receiver<(Arc<Api>, Change)>, out: &Out) {
+    while let Ok((api, change)) = asked.recv() {
+        match api.change(&change) {
+            Err(Error::SignedOut) => out.ended(&api),
+            done => out.tell(&api, Msg::Changed(change, done)),
+        }
+    }
+}
+
 fn load(api: &Arc<Api>, job: Job, out: &Out, cache: &Cache) {
     match job {
         Job::Chunk(source, offset) => {
@@ -779,8 +819,20 @@ fn load(api: &Arc<Api>, job: Job, out: &Out, cache: &Cache) {
                 out.tell(api, Msg::Saved(uri, saved));
             }
         }
+        // Without one, the page shows the stand-in that it began with.
+        Job::Portrait(id) => {
+            if let Ok(Shelf { cover: Some(cover), .. }) = api.shelf(&format!("spotify:artist:{id}")) {
+                out.tell(api, Msg::Portrait(id, cover));
+            }
+        }
+        // Without an answer playlists just can't be changed, until it is asked for again.
+        Job::Account => {
+            if let Ok(account) = api.account() {
+                out.tell(api, Msg::Account(account));
+            }
+        }
         // These have their own ways.
-        Job::Save(..) | Job::Lyrics(_) => {}
+        Job::Save(..) | Job::Change(_) | Job::Lyrics(_) => {}
     }
 }
 
@@ -1098,6 +1150,7 @@ impl Conductor {
                 self.now.playing = playing && position.moving;
                 self.now.move_to(position.ms);
                 self.now.volume = Some(volume);
+                self.home.keep_volume(volume);
                 self.now.shuffle = shuffle;
                 self.now.repeat = Repeat::parse(&repeat);
             }
@@ -1105,7 +1158,10 @@ impl Conductor {
                 self.now.playing = position.moving;
                 self.now.move_to(position.ms);
             }
-            Event::Volume(volume) => self.now.volume = Some(volume),
+            Event::Volume(volume) => {
+                self.now.volume = Some(volume);
+                self.home.keep_volume(volume);
+            }
             Event::Options { shuffle, repeat } => {
                 self.now.shuffle = shuffle;
                 self.now.repeat = Repeat::parse(&repeat);

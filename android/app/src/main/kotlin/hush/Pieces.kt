@@ -159,7 +159,8 @@ fun PlaceRow(hush: Hush, place: Place) {
 fun PlaceArt(hush: Hush, place: Place, size: Size, modifier: Modifier, corner: Dp = 6.dp) {
     val shape = if (place.kind == PlaceKind.ARTIST) CircleShape else RoundedCornerShape(corner)
     val empty = if (place.kind == PlaceKind.LIKED) Icons.heart else Icons.album
-    Art(hush.covers, place.cover, size, shape, modifier, empty)
+    val cover = place.cover ?: hush.portraits[place.id].takeIf { place.kind == PlaceKind.ARTIST }
+    Art(hush.covers, cover, size, shape, modifier, empty)
 }
 
 fun playing(hush: Hush, place: Place) =
