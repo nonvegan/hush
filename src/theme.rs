@@ -68,6 +68,13 @@ const PALE: f32 = 0.87;
 const LIT: f32 = 0.17;
 const SHADED: f32 = 0.22;
 
+/// For `accent`: how much of a picture a colour has to be, how far on the rainbow from the one behind it, how much
+/// grey is mixed in, and how bright it is at least.
+const SPECK: f32 = 0.05;
+const APART: f32 = 0.1;
+const SOFT: f32 = 0.08;
+const GLOW: f32 = 0.45;
+
 fn linear(colour: [u8; 3]) -> [f32; 3] {
     colour.map(|part| (f32::from(part) / 255.0).powf(2.2))
 }
@@ -147,10 +154,10 @@ fn light([r, g, b]: [f32; 3]) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// The main colour of a picture. Colours that are far apart aren't mixed, as that makes brown of everything.
-pub fn tone(rgb: &[u8]) -> [u8; 3] {
+/// Twelve kinds of colour in a picture, and grey: how much there is of each, and the sum of it. Colours that are
+/// far apart aren't mixed, as that makes brown of everything.
+fn kinds(rgb: &[u8]) -> [(f32, [f32; 3]); 13] {
     let pixels = rgb.as_chunks::<3>().0;
-    // Twelve kinds of colour, and grey: how much there is of each, and the sum of it.
     let mut kinds = [(0.0_f32, [0.0_f32; 3]); 13];
     for pixel in pixels.iter().step_by((pixels.len() / 4096).max(1)) {
         let [r, g, b] = pixel.map(f32::from);
@@ -167,8 +174,46 @@ pub fn tone(rgb: &[u8]) -> [u8; 3] {
             *sum += part * weight;
         }
     }
-    let (all, sum) = kinds.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default();
+    kinds
+}
+
+fn mean((all, sum): (f32, [f32; 3])) -> [u8; 3] {
     sum.map(|part| (part / all.max(1.0)).round() as u8)
+}
+
+/// The main colour of a picture.
+pub fn tone(rgb: &[u8]) -> [u8; 3] {
+    mean(kinds(rgb).into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default())
+}
+
+/// A bright colour for what is drawn on the foot of a picture: another one of the picture that stands out there.
+/// If it has only one, a light version of that, and white if it has none.
+pub fn accent(rgb: &[u8]) -> [u8; 3] {
+    let foot = kinds(&rgb[rgb.len() / 12 * 9..]);
+    let all = kinds(rgb);
+    let total: f32 = all.iter().map(|kind| kind.0).sum();
+    let most = |kinds: &[(f32, [f32; 3])]| kinds.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default();
+    let below = most(&foot);
+    // Nothing on the rainbow is near grey.
+    let grey = below == foot[12];
+    let ground = hue(mean(below));
+    let apart = |kind: &(f32, [f32; 3])| {
+        let way = (hue(mean(*kind)) - ground).abs();
+        if grey { 0.5 } else { way.min(1.0 - way) }
+    };
+    // Specks don't count.
+    let there: Vec<_> = all[..12].iter().filter(|kind| kind.0 > total * SPECK).copied().collect();
+    let others: Vec<_> = there.iter().filter(|kind| apart(kind) >= APART).copied().collect();
+    let found = most(if others.is_empty() { &there } else { &others });
+    if found.0 == 0.0 {
+        return [255; 3];
+    }
+    let parts = linear(mean(found));
+    let strong = parts[0].max(parts[1]).max(parts[2]);
+    // As bright as it gets, but not quite as strong, and then as much of white as it takes.
+    let soft = parts.map(|part| (part / strong + SOFT) / (1.0 + SOFT));
+    let white = ((GLOW - light(soft)) / (1.0 - light(soft)).max(0.01)).clamp(0.0, 1.0);
+    display(soft.map(|part| part + (1.0 - part) * white))
 }
 
 /// The palette with its side in a quiet version of `tone`.
@@ -410,5 +455,26 @@ mod tests {
         assert_eq!(tone(&rgb), [220, 20, 20]);
         assert_eq!(tone(&[90, 90, 90].repeat(50)), [90, 90, 90]);
         assert_eq!(tone(&[]), [0, 0, 0]);
+    }
+
+    #[test]
+    fn the_accent_is_a_bright_colour_of_the_picture_that_is_not_behind_it() {
+        let near = |a: f32, b: f32| (a - b).abs().min(1.0 - (a - b).abs()) < 0.03;
+        let (blue, gold) = ([44, 84, 110], [196, 150, 70]);
+        let picture = |top: [u8; 3], foot: [u8; 3]| [top.repeat(700), foot.repeat(300)].concat();
+        for (top, foot) in [(blue, gold), (gold, blue), (blue, [20, 20, 20])] {
+            let found = accent(&picture(top, foot));
+            assert!(near(hue(found), hue(top)), "{found:?} on {foot:?}");
+        }
+        // With one colour only, it is that one.
+        assert!(near(hue(accent(&picture(blue, blue))), hue(blue)));
+        // Nothing to choose from, or next to nothing.
+        assert_eq!(accent(&picture([90; 3], [20; 3])), [255; 3]);
+        assert_eq!(accent(&[]), [255; 3]);
+        for step in 0..9_u32.pow(3) {
+            let colour = [step % 9, step / 9 % 9, step / 81].map(|part| (part * 31) as u8);
+            let bright = light(linear(accent(&picture(colour, [20; 3]))));
+            assert!(bright >= GLOW - 0.01, "{bright} for {colour:?}");
+        }
     }
 }

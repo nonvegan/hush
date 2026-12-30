@@ -2279,6 +2279,20 @@ fn bars_are_on_the_large_covers_and_not_on_the_small_ones() {
 }
 
 #[test]
+fn the_bars_have_a_colour_of_the_cover() {
+    let pictures = crate::mock::covers();
+    let mut window =
+        Window::open("pulse-colour", move |r| r.path.contains("i.scdn.co").then(|| (200, vec![], pictures[1].clone())));
+    window.app.make_up_music();
+    window.app.config.cover_bars = true;
+    window.press(Key::N, Modifiers::NONE);
+    window.until("a colour", |a| a.pulse.colour.is_some());
+    // The ground of that cover is blue, and what the bars stand on is not.
+    let [r, _, b] = window.app.pulse.colour.unwrap();
+    assert!(b > r + 50.0, "{r} {b}");
+}
+
+#[test]
 fn music_on_another_device_is_not_listened_to() {
     let mut window = pulsing("pulse-away");
     window.app.pulse.ear.made_up = false;

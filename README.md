@@ -21,8 +21,8 @@ Your library, search, the queue and what is playing. No recommendations, no podc
 - **A page for every artist** with their songs and everything they released. Follow them there.
 - **Your colour** for the play button and everything that is on, or the one of the cover.
 - **Lyrics** that follow the song, if you turn them on.
-- **Bars on the large cover** that move with the music, if you turn them on. They follow the sound on Windows, when the
-  music plays on that computer.
+- **Bars on the large cover** that move with the music, in a colour that goes with it, if you turn them on. They follow
+  the sound on Windows, when the music plays on that computer.
 - **Buttons on the taskbar** of Windows: like, previous, play and next, below the preview of the window.
 - **A small window** that stays on top of your other programs, with the song and, if you like, the lyrics, in a quiet
   colour from the cover. Its controls appear under the pointer.

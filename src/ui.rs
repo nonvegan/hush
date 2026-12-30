@@ -266,8 +266,8 @@ enum Cover {
     Failed,
     /// Asked for again after this moment.
     Later(Instant),
-    /// With the frame that used it last, and the colour that it leaves an impression of.
-    Ready(TextureHandle, u64, [u8; 3]),
+    /// With the frame that used it last, the colour that it leaves an impression of, and one for what is drawn on it.
+    Ready(TextureHandle, u64, [u8; 3], [u8; 3]),
 }
 
 #[derive(Default)]
@@ -279,7 +279,7 @@ pub(crate) struct Covers {
 impl Covers {
     /// Only if it doesn't have to be loaded.
     fn ready(&mut self, url: &Text) -> Option<(egui::TextureId, egui::Vec2)> {
-        let Some(Cover::Ready(texture, used, _)) = self.known.get_mut(url) else { return None };
+        let Some(Cover::Ready(texture, used, ..)) = self.known.get_mut(url) else { return None };
         *used = self.frame;
         Some((texture.id(), texture.resolution_vec2()))
     }
@@ -287,7 +287,15 @@ impl Covers {
     /// The colour of a cover of which any size is there.
     fn tone(&self, cover: &crate::model::Covers) -> Option<[u8; 3]> {
         [&cover.small, &cover.large, &cover.full].into_iter().find_map(|url| match self.known.get(url) {
-            Some(Cover::Ready(_, _, tone)) => Some(*tone),
+            Some(Cover::Ready(_, _, tone, _)) => Some(*tone),
+            _ => None,
+        })
+    }
+
+    /// The same for what is drawn on it.
+    fn accent(&self, cover: &crate::model::Covers) -> Option<[u8; 3]> {
+        [&cover.small, &cover.large, &cover.full].into_iter().find_map(|url| match self.known.get(url) {
+            Some(Cover::Ready(_, _, _, accent)) => Some(*accent),
             _ => None,
         })
     }
@@ -309,7 +317,7 @@ impl Covers {
 
     fn trim(&mut self) {
         self.frame += 1;
-        let used = |c: &Cover| if let Cover::Ready(_, used, _) = c { Some(*used) } else { None };
+        let used = |c: &Cover| if let Cover::Ready(_, used, ..) = c { Some(*used) } else { None };
         let mut ages: Vec<u64> = self.known.values().filter_map(used).collect();
         if ages.len() > MAX_COVERS {
             ages.sort_unstable();
@@ -631,9 +639,8 @@ impl App {
                 // Mipmaps keep covers clean when they are drawn much smaller than they are.
                 let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
                 let texture = ctx.load_texture("cover", image, options);
-                self.covers
-                    .known
-                    .insert(picture.url, Cover::Ready(texture, self.covers.frame, theme::tone(&picture.rgb)));
+                let (tone, accent) = (theme::tone(&picture.rgb), theme::accent(&picture.rgb));
+                self.covers.known.insert(picture.url, Cover::Ready(texture, self.covers.frame, tone, accent));
             }
             Msg::PictureFailed(url, again) => {
                 let next = if again { Cover::Later(Instant::now() + COVER_PAUSE) } else { Cover::Failed };

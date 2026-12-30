@@ -21,6 +21,8 @@ pub(crate) struct Pulse {
     pub feel: Feel,
     /// How much of the shade can be seen.
     shade: f32,
+    /// The colour of the bars, which comes from the cover.
+    pub colour: Option<[f32; 3]>,
 }
 
 impl App {
@@ -53,7 +55,14 @@ impl App {
         let audible = self.audible();
         let (time, dt, focused, minimized) =
             ui.input(|i| (i.time, i.stable_dt.clamp(0.0, 0.1), i.focused, i.viewport().minimized == Some(true)));
+        let art = self.now.track.as_ref().and_then(|track| track.cover.as_ref());
+        let goal = art.and_then(|art| self.covers.accent(art)).map(|accent| accent.map(f32::from));
         let pulse = &mut self.pulse;
+        pulse.colour = match (pulse.colour, goal) {
+            (Some(now), Some(goal)) => Some(motion::fade(ui, now, goal)),
+            // While the next cover loads, the last colour stays.
+            (now, goal) => goal.or(now),
+        };
         let samples = if audible {
             let engine = &self.engine;
             pulse.ear.listen(|| engine.player_process());
@@ -65,7 +74,7 @@ impl App {
         let seen = pulse.feel.bands.iter().any(|loud| *loud > 0.0);
         pulse.shade = motion::nearer(ui, pulse.shade, if seen { 1.0 } else { 0.0 }, motion::SLOW);
         shade(ui.painter(), cover, radius, pulse.shade);
-        bars(ui, cover, &pulse.feel);
+        bars(ui, cover, &pulse.feel, pulse.colour.unwrap_or([255.0; 3]));
         if (audible || seen) && !minimized {
             if focused { ui.ctx().request_repaint() } else { ui.ctx().request_repaint_after(CALM) }
         }
@@ -73,7 +82,9 @@ impl App {
 }
 
 /// Straight ones, which stand on the lower edge of the cover.
-fn bars(ui: &Ui, cover: Rect, feel: &Feel) {
+fn bars(ui: &Ui, cover: Rect, feel: &Feel, colour: [f32; 3]) {
+    let [r, g, b] = colour.map(|part| part.round() as u8);
+    let colour = Color32::from_rgba_unmultiplied(r, g, b, 230);
     let step = cover.width() * (1.0 - 2.0 * PAD) / BANDS as f32;
     let left = cover.left() + cover.width() * PAD;
     let dot = ui.pixels_per_point();
@@ -83,7 +94,7 @@ fn bars(ui: &Ui, cover: Rect, feel: &Feel) {
         let x = (left + (i as f32 + 0.5) * step - wide / 2.0).round_to_pixels(dot);
         let top = cover.bottom() - cover.height() * TALL * loud;
         let bar = Rect::from_min_max(pos2(x, top), pos2(x + wide, cover.bottom()));
-        ui.painter().rect_filled(bar, 0.0, Color32::from_white_alpha(215));
+        ui.painter().rect_filled(bar, 0.0, colour);
     }
 }
 
