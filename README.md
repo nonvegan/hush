@@ -4,7 +4,7 @@
 
 # Hush
 
-A quiet, fast Spotify player for Windows, Mac, Linux and Android.
+A quiet, fast Spotify player for Windows, Mac and Linux.
 
 [Download](../../releases/latest) · [Set up](#set-up) · [Keys](#keys) · [Privacy](docs/privacy.md) · [Build it](docs/building.md)
 
@@ -58,7 +58,6 @@ Covers and other saved data are not part of the size. Other computers will give 
 | **Windows** | `Hush-…-Setup.exe` from [Releases](../../releases/latest). Needs no administrator rights |
 | **Mac** | `Hush-….dmg` from [Releases](../../releases/latest), for Apple and Intel |
 | **Linux** | [Build it](docs/building.md#linux) |
-| **Android** | [Build it](docs/building.md#android) |
 
 The downloads aren't signed, so Windows and macOS warn the first time. On a Mac, open Hush once, then allow it in
 System Settings → Privacy & Security. Each release lists SHA-256 sums to compare with.
@@ -66,7 +65,7 @@ System Settings → Privacy & Security. Each release lists SHA-256 sums to compa
 For a newer version, click **Check for updates** in the settings. On Windows, Hush then updates itself. It can also look
 once a day, if you turn that on.
 
-The Windows version is the one in regular use. **Mac and Android are new and barely tested**, so please
+The Windows version is the one in regular use. **The Mac version is new and barely tested**, so please
 [report](../../issues) what doesn't work.
 
 ## Set up
@@ -101,12 +100,6 @@ closing the window quits Hush.
 
 To remove Hush, sign out in Settings first. That deletes your session, the lists and the covers. Then uninstall it
 like any other program.
-
-## On the phone
-
-Hush for Android is a remote: the Spotify app on the phone makes the sound, because Soloist doesn't exist for Android.
-It uses the same Rust core as the desktop program, with native screens. Pinning, days in "Recently played" and lock
-screen controls aren't there yet.
 
 ## Try it without an account
 
@@ -173,7 +166,7 @@ With Rust installed, on Linux:
 cargo run --release
 ```
 
-[Building for Windows, Mac and Android, tests, and what is where](docs/building.md)
+[Building for Windows and Mac, tests, and what is where](docs/building.md)
 
 Spotify's [developer policy](https://developer.spotify.com/policy) limits what may be distributed. Read it before
 giving your own version to others.

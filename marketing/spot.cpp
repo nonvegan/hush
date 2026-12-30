@@ -35,7 +35,7 @@ if(z>0)pic(logo,728-z/2,360-z/2,z,z,z/500);
 label("Hush",857,418,162,paper,u);
 label("A quiet Spotify player.",960,555,65,paper,u-.19,true,false);
 if(end){
-label("Windows   /   macOS   /   Linux   /   Android",960,645,38,paper,u-.36,true,false);
+label("Windows   /   macOS   /   Linux",960,645,38,paper,u-.36,true,false);
 label("Get Hush at github.com/nonvegan/hush",960,763,52,orange,u-.55,true);
 label("Requires Spotify Premium and your own Spotify developer app.",960,830,30,paper,u-.75,true,false);}
 }}

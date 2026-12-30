@@ -5,11 +5,8 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use zeroize::Zeroizing;
 
-#[cfg(feature = "desktop")]
-const SERVICE: &str = "hush";
 const ACCOUNT: &str = "spotify-session";
 const CACHE: &str = "cache-key";
 const FILE: &str = "session";
@@ -47,29 +44,20 @@ pub enum Place {
     PrivateFile,
 }
 
-/// A keychain that the program brings along, where the system's own can't be used from here.
-pub trait Keychain: Send + Sync {
-    fn get(&self, name: &str) -> Option<String>;
-    /// False if it couldn't be kept.
-    fn set(&self, name: &str, value: &str) -> bool;
-    fn remove(&self, name: &str);
-}
-
 /// The keychain of the system.
-#[cfg(feature = "desktop")]
-struct System;
+mod keychain {
+    const SERVICE: &str = "hush";
 
-#[cfg(feature = "desktop")]
-impl Keychain for System {
-    fn get(&self, name: &str) -> Option<String> {
+    pub fn get(name: &str) -> Option<String> {
         keyring::Entry::new(SERVICE, name).ok()?.get_password().ok()
     }
 
-    fn set(&self, name: &str, value: &str) -> bool {
+    /// False if it couldn't be kept.
+    pub fn set(name: &str, value: &str) -> bool {
         keyring::Entry::new(SERVICE, name).is_ok_and(|entry| entry.set_password(value).is_ok())
     }
 
-    fn remove(&self, name: &str) {
+    pub fn remove(name: &str) {
         if let Ok(entry) = keyring::Entry::new(SERVICE, name) {
             let _ = entry.delete_credential();
         }
@@ -80,22 +68,18 @@ impl Keychain for System {
 #[derive(Clone)]
 pub struct Vault {
     dir: PathBuf,
-    keychain: Option<Arc<dyn Keychain>>,
+    /// Whether the system keychain may be used.
+    keychain: bool,
     /// Keeps the key for the cache in a file. Tests only: a key next to what it locks is no use.
     #[cfg(any(test, feature = "mock"))]
     loose: bool,
 }
 
 impl Vault {
-    #[cfg(feature = "desktop")]
     pub fn new(dir: PathBuf) -> Self {
-        Self::with(dir, Arc::new(System))
-    }
-
-    pub fn with(dir: PathBuf, keychain: Arc<dyn Keychain>) -> Self {
         Self {
             dir,
-            keychain: Some(keychain),
+            keychain: true,
             #[cfg(any(test, feature = "mock"))]
             loose: false,
         }
@@ -105,7 +89,7 @@ impl Vault {
     pub fn file_only(dir: PathBuf) -> Self {
         Self {
             dir,
-            keychain: None,
+            keychain: false,
             #[cfg(any(test, feature = "mock"))]
             loose: false,
         }
@@ -113,7 +97,7 @@ impl Vault {
 
     #[cfg(any(test, feature = "mock"))]
     pub fn with_cache(dir: PathBuf) -> Self {
-        Self { dir, keychain: None, loose: true }
+        Self { dir, keychain: false, loose: true }
     }
 
     /// The key for the cache, and whether it was made just now. Only a keychain may hold it.
@@ -128,19 +112,21 @@ impl Vault {
             write_private(&file, key.expose().as_bytes()).ok()?;
             return Some((key, true));
         }
-        let keychain = self.keychain.as_ref()?;
-        if let Some(key) = keychain.get(CACHE) {
+        if !self.keychain {
+            return None;
+        }
+        if let Some(key) = keychain::get(CACHE) {
             return Some((Secret::new(key), false));
         }
         let key = Secret::new(random());
-        keychain.set(CACHE, key.expose()).then_some((key, true))
+        keychain::set(CACHE, key.expose()).then_some((key, true))
     }
 
     pub fn forget_cache_key(&self) {
         #[cfg(any(test, feature = "mock"))]
         let _ = fs::remove_file(self.dir.join(CACHE));
-        if let Some(keychain) = &self.keychain {
-            keychain.remove(CACHE);
+        if self.keychain {
+            keychain::remove(CACHE);
         }
     }
 
@@ -151,12 +137,12 @@ impl Vault {
         {
             return Some((Secret::new(value.trim().to_owned()), Place::PrivateFile));
         }
-        let value = self.keychain.as_ref()?.get(ACCOUNT)?;
+        let value = self.keychain.then(|| keychain::get(ACCOUNT)).flatten()?;
         Some((Secret::new(value), Place::Keychain))
     }
 
     pub fn save(&self, secret: &Secret) -> io::Result<Place> {
-        if self.keychain.as_ref().is_some_and(|keychain| keychain.set(ACCOUNT, secret.expose())) {
+        if self.keychain && keychain::set(ACCOUNT, secret.expose()) {
             // Never leave a second copy behind once the keychain works.
             let _ = fs::remove_file(self.dir.join(FILE));
             return Ok(Place::Keychain);
@@ -166,8 +152,8 @@ impl Vault {
     }
 
     pub fn clear(&self) {
-        if let Some(keychain) = &self.keychain {
-            keychain.remove(ACCOUNT);
+        if self.keychain {
+            keychain::remove(ACCOUNT);
         }
         let _ = fs::remove_file(self.dir.join(FILE));
     }

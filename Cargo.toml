@@ -7,38 +7,35 @@ description = "A quiet, fast Spotify player"
 publish = false
 
 [workspace]
-members = ["android/core", "taskbar"]
+members = ["taskbar"]
 
 [features]
-default = ["desktop"]
-# The window. The Android app has its own and shares everything else.
-desktop = ["dep:eframe", "dep:hush-taskbar", "dep:keyring", "dep:souvlaki", "dep:tray-icon", "dep:windows-registry", "dep:winit"]
 # A stand-in for Spotify on this computer, for tests and screenshots. Never in a release.
 mock = ["dep:jpeg-encoder"]
 
 [dependencies]
 # The same library that HTTPS uses here.
 aws-lc-rs = { version = "1.20", default-features = false }
-eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
 getrandom = "0.4.4"
 image-webp = "0.2.5"
 jpeg-encoder = { version = "0.7.1", optional = true }
-keyring = { version = "4.2.0", optional = true }
+keyring = "4.2.0"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-winit = { version = "0.30", optional = true, default-features = false }
+winit = { version = "0.30", default-features = false }
 ureq = { version = "~3.6", default-features = false, features = ["rustls", "gzip"] }
 zeroize = "1.9.2"
 zune-jpeg = "0.5.17"
 
 # The media keys, the icon next to the clock, the buttons on the taskbar, and starting together with Windows.
 [target.'cfg(windows)'.dependencies]
-hush-taskbar = { path = "taskbar", optional = true }
-souvlaki = { version = "0.9.3", optional = true, default-features = false }
-tray-icon = { version = "0.28", optional = true, default-features = false }
-windows-registry = { version = "0.101", optional = true }
+hush-taskbar = { path = "taskbar" }
+souvlaki = { version = "0.9.3", default-features = false }
+tray-icon = { version = "0.28", default-features = false }
+windows-registry = "0.101"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.7", features = ["process"] }
@@ -60,18 +57,13 @@ strip = true
 jpeg-encoder = "0.7.1"
 png = "0.18.1"
 
-[[bin]]
-name = "hush"
-path = "src/main.rs"
-required-features = ["desktop"]
-
 [[example]]
 name = "shots"
-required-features = ["desktop", "mock"]
+required-features = ["mock"]
 
 [[example]]
 name = "demo"
-required-features = ["desktop", "mock"]
+required-features = ["mock"]
 
 [[test]]
 name = "flow"

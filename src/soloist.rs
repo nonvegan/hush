@@ -619,14 +619,14 @@ impl Mixer {
 }
 
 /// Gives the sound of a process its name. The name lasts as long as what this returns.
-#[cfg(all(windows, feature = "desktop"))]
+#[cfg(windows)]
 fn namer() -> impl FnMut(u32) {
     let icon = std::env::current_exe().unwrap_or_default();
     let mut label = hush_taskbar::sound::Label::new(DEVICE, &icon.to_string_lossy());
     move |process| label.give(process)
 }
 
-#[cfg(not(all(windows, feature = "desktop")))]
+#[cfg(not(windows))]
 fn namer() -> impl FnMut(u32) {
     |_| ()
 }

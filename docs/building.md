@@ -27,21 +27,6 @@ program, and a web page could have put one there. It isn't signed, so Windows ma
 `packaging/mac.sh` builds an app for Apple and Intel Macs, on a Mac, and puts it in `dist/Hush-<version>.dmg`.
 It isn't signed by a developer that Apple knows.
 
-## Android
-
-`android/` holds the app: the same Rust core, with screens in Kotlin and Jetpack Compose. It is for 64-bit ARM phones
-with Android 8 or newer. To build it you need JDK 17, the Android SDK (platform 37), the NDK and
-`rustup target add aarch64-linux-android`:
-
-```sh
-cd android
-export ANDROID_NDK_HOME=/path/to/ndk
-./gradlew assembleRelease        # app/build/outputs/apk/release
-./gradlew testDebugUnitTest      # walks through the app with made-up music, pictures land in app/build/shots
-```
-
-The APK is signed with the debug key of the computer that built it. To give it to others, sign it with a key of your own.
-
 ## Releases
 
 `.github/workflows/release.yml` makes the installers for Windows and Mac on GitHub. It never
@@ -69,7 +54,6 @@ known vulnerability. To do that here: `cargo install cargo-audit`, then `cargo a
 | `src/window.rs`, `src/tray.rs` | The window, and the icon that stays when it is closed |
 | `src/instance.rs`, `src/startup.rs` | Running once, and starting with Windows |
 | `packaging/` | The installers for Windows and Mac |
-| `android/` | The Android app. `android/core` connects it to the code above |
 | `src/api.rs`, `src/model.rs` | Spotify's Web API |
 | `src/recent.rs`, `src/clock.rs` | What was played, from where and on which day |
 | `src/requests.rs` | The list of recent requests, in memory only |

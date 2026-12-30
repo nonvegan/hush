@@ -16,7 +16,7 @@ pub struct Clock {
 impl Clock {
     /// The time zone and the clock from the settings of Windows. Elsewhere it is UTC.
     pub fn read() -> Self {
-        #[cfg(all(windows, feature = "desktop"))]
+        #[cfg(windows)]
         {
             use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
             // In minutes, summer time included, and negative east of Greenwich.
@@ -29,7 +29,7 @@ impl Clock {
         }
         #[cfg(all(test, not(windows)))]
         return Self::noon();
-        #[cfg(not(any(test, all(windows, feature = "desktop"))))]
+        #[cfg(not(any(test, windows)))]
         Self::default()
     }
 

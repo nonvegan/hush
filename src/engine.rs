@@ -261,26 +261,6 @@ pub enum Attention {
     Focused,
 }
 
-/// Covers as files, for a program that decodes pictures itself.
-#[derive(Clone)]
-pub struct CoverFiles {
-    cache: Cache,
-    net: Net,
-}
-
-impl CoverFiles {
-    /// Waits for the internet if it isn't kept from before.
-    pub fn get(&self, url: &str) -> Result<Vec<u8>, Error> {
-        let name = cover_name(url);
-        if let Some(bytes) = self.cache.get(&name) {
-            return Ok(bytes);
-        }
-        let bytes = self.net.image(url)?;
-        self.cache.put(&name, &bytes);
-        Ok(bytes)
-    }
-}
-
 pub struct Engine {
     pub inbox: Receiver<Msg>,
     commands: Sender<Cmd>,
@@ -547,13 +527,8 @@ impl Engine {
         self.pictures.drop_oldest(WAITING)
     }
 
-    #[cfg(feature = "desktop")]
     pub fn updater(&self) -> crate::update::Updater {
         crate::update::Updater::new(self.net.clone(), self.paths.cache.join("update"), self.out.wake.clone())
-    }
-
-    pub fn covers(&self) -> CoverFiles {
-        CoverFiles { cache: self.cache.clone(), net: self.net.clone() }
     }
 
     pub fn attention(&self, now: Attention) {
