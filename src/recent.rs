@@ -154,6 +154,10 @@ pub fn seconds(time: &str) -> Option<u64> {
     if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
+    // A leap second is the 61st.
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..=60).contains(&second) {
+        return None;
+    }
     // Years begin in March here, so that a leap day comes last.
     let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
     let days = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + day - 1 - 719_468;
@@ -288,7 +292,14 @@ mod tests {
         assert_eq!(seconds("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(seconds("2024-02-29T12:30:15.250Z"), Some(1_709_209_815));
         assert_eq!(seconds("2026-12-23T14:05:11Z"), Some(1_798_034_711));
-        for bad in ["", "2026-12-23", "2026-13-01T00:00:00Z", "x-1-1T0:0:0Z"] {
+        for bad in [
+            "",
+            "2026-12-23",
+            "2026-13-01T00:00:00Z",
+            "x-1-1T0:0:0Z",
+            "2026-12-23T9223372036854775807:0:0Z",
+            "2026-12-23T0:-1:0Z",
+        ] {
             assert_eq!(seconds(bad), None, "{bad}");
         }
         for (past, text) in

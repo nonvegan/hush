@@ -11,9 +11,9 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 pub const API: &str = "https://api.spotify.com/v1";
-/// Only asked if the user turned lyrics on.
 /// Names what the API leaves out: Spotify's own playlists and mixes. Made for link previews.
 const PREVIEW: &str = "https://open.spotify.com/oembed?url=";
+/// Only asked if the user turned lyrics on.
 const LYRICS: &str = "https://lrclib.net/api/get?";
 /// Only asked when looking for updates.
 const RELEASES: &str = "https://github.com/nonvegan/hush/releases";

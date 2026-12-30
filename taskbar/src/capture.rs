@@ -74,20 +74,21 @@ pub fn hear(process: u32, wanted: impl Fn() -> bool, mut heard: impl FnMut(&[[i1
         cbSize: 0,
     };
     let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
-    let start = |client: Result<IAudioClient>, more: u32| -> Result<(IAudioClient, IAudioCaptureClient, Signal)> {
-        let client = client?;
-        // SAFETY: the format is read during the call, and the signal is closed after the client is gone.
+    let start = |client: Result<IAudioClient>, more: u32| -> Result<(Signal, IAudioClient, IAudioCaptureClient)> {
+        // SAFETY: the format is read during the call. The signal comes first, here and below, so that it is
+        // closed last, once the client that sets it is gone.
         unsafe {
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags | more, ROOM, 0, &format, None)?;
             let signal = Signal(CreateEventW(None, false, false, None)?);
+            let client = client?;
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags | more, ROOM, 0, &format, None)?;
             client.SetEventHandle(signal.0)?;
             let capture = client.GetService::<IAudioCaptureClient>()?;
             client.Start()?;
-            Ok((client, capture, signal))
+            Ok((signal, client, capture))
         }
     };
     let more = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-    let (client, capture, signal) = start(of(process), 0).or_else(|_| start(all(), more))?;
+    let (signal, client, capture) = start(of(process), 0).or_else(|_| start(all(), more))?;
     let mut quiet = Vec::new();
     while wanted() {
         // SAFETY: each packet is read before it is given back, and is as long as Windows says.
@@ -126,7 +127,7 @@ fn of(process: u32) -> Result<IAudioClient> {
     }));
     let blob = BLOB { cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: wish.cast() };
     // Never dropped, because that would have Windows free `wish`, which isn't from there.
-    let wrapped = ManuallyDrop::new(PROPVARIANT {
+    let wrapped = Box::into_raw(Box::new(ManuallyDrop::new(PROPVARIANT {
         Anonymous: PROPVARIANT_0 {
             Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
                 vt: VT_BLOB,
@@ -136,19 +137,20 @@ fn of(process: u32) -> Result<IAudioClient> {
                 Anonymous: PROPVARIANT_0_0_0 { blob },
             }),
         },
-    });
+    })));
     let (done, finished) = channel();
     let handler: IActivateAudioInterfaceCompletionHandler = Done(done).into();
-    // SAFETY: `wish` is only freed once Windows is finished with it. If that takes too long or fails,
-    // these few bytes stay.
+    // SAFETY: `wrapped` and `wish` are only freed once Windows is finished with them. If that takes too long or
+    // fails, these few bytes stay.
     unsafe {
         let asked = ActivateAudioInterfaceAsync(
             VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
             &IAudioClient::IID,
-            Some(&*wrapped),
+            Some(wrapped.cast_const().cast()),
             &handler,
         )?;
         finished.recv_timeout(Duration::from_secs(3)).map_err(|_| Error::from(E_FAIL))?;
+        drop(Box::from_raw(wrapped));
         drop(Box::from_raw(wish));
         let (mut result, mut found) = (E_FAIL, None::<IUnknown>);
         asked.GetActivateResult(&mut result, &mut found)?;

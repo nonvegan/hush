@@ -1677,9 +1677,11 @@ fn following_asks_for_the_permission_first_and_then_goes_on() {
     window.run(Duration::from_millis(100));
     assert_eq!(window.app.edits.ask, Some(super::edit::Ask::AllowFollow));
     assert!(wishes(&window).is_empty() && window.asked("me/following") == 0);
+    // Hears only now who is signed in. That is no reason to forget what was asked for.
+    let ctx = window.ctx.clone();
+    window.app.known(&ctx, crate::api::Account { id: "you".into(), changes: true, follows: false });
 
     window.mock.script(move |r| r.path.ends_with("api/token").then(|| token(crate::auth::SCOPES)).flatten());
-    let ctx = window.ctx.clone();
     window.app.run(&ctx, vec![Act::Allow(true)]);
     window.until("the browser", |a| a.allowing.is_some());
     allow_in_browser(&window.app.allowing.clone().unwrap());
@@ -2173,6 +2175,25 @@ fn a_playlist_that_changed_elsewhere_loses_nothing_and_a_refusal_is_shown() {
     window.until("the refusal", |a| a.lists.get(&source).is_some_and(|l| l.busy == 0 && l.total.is_some()));
     window.until("Spotify's list", |a| a.at_rest(&source));
     assert_eq!(window.app.songs(&source)[..2], [1, 2]);
+}
+
+#[test]
+fn undoing_a_move_never_moves_another_song() {
+    let (mut window, source) = own_playlist("undo", |_| None);
+    window.app.views[window.app.at].selected = Some(5);
+    window.press(Key::ArrowUp, Modifiers::ALT);
+    window.until("Spotify's list", |a| a.at_rest(&source));
+    // On the phone, the first ones went.
+    let left: Vec<usize> = (10..40).collect();
+    window.mock.edit("playlist0", left.clone());
+    window.app.lists.get_mut(&source).unwrap().renew();
+    window.until("the change", |a| a.songs(&source) == left);
+    let moves = |window: &Window| window.mock.seen().iter().filter(|r| r.method == "PUT").count();
+    let before = moves(&window);
+    window.press(Key::Z, Modifiers::COMMAND);
+    window.run(Duration::from_millis(100));
+    assert_eq!((window.app.songs(&source), moves(&window)), (left, before));
+    assert!(window.app.toast.as_ref().is_some_and(|(words, _)| words.contains("somewhere else")));
 }
 
 #[test]

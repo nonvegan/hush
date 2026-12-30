@@ -535,6 +535,7 @@ impl App {
                 self.heard.clear();
                 self.edits.account = None;
                 self.edits.mine = None;
+                self.edits.settle();
                 if matches!(self.edits.ask, Some(edit::Ask::Allow | edit::Ask::AllowFollow)) {
                     self.edits.ask = None;
                 }

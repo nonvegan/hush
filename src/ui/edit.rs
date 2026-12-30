@@ -96,6 +96,13 @@ pub(crate) struct Edits {
     first: Option<Text>,
 }
 
+impl Edits {
+    /// What was changed belongs to a session that is over, and its lists are gone.
+    pub fn settle(&mut self) {
+        (self.undo, self.carry) = (None, None);
+    }
+}
+
 impl List {
     /// Shows a change before Spotify has answered. What is asked for meanwhile may be from before it.
     fn change(&mut self) {
@@ -130,7 +137,8 @@ impl App {
         self.edits.account = Some(account);
         self.count_mine();
         let may = |act: &Act| if matches!(act, Act::Follow(..)) { follows } else { changes };
-        if let Some(act) = self.edits.wanted.take().filter(may) {
+        // It stays wanted if this answer is from before the permission.
+        if let Some(act) = self.edits.wanted.take_if(|act| may(act)) {
             self.run(ctx, vec![act]);
         }
     }
@@ -276,7 +284,12 @@ impl App {
 
     pub(super) fn undo(&mut self) {
         match self.edits.undo.take() {
-            Some((Change::Move { list, from, to, .. }, _)) => {
+            Some((Change::Move { list, song, from, to }, _)) => {
+                let slots = self.lists.get(&Source::Playlist(list.clone())).map(|l| &l.slots);
+                // Changed elsewhere meanwhile, so that another song is there now.
+                if !matches!(slots.and_then(|s| s.get(from)), Some(Some(Item::Track(track))) if track.uri == song) {
+                    return self.say(Error::Changed.to_string());
+                }
                 self.reveal = true;
                 self.shift(list, from, to);
             }
