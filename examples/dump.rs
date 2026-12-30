@@ -118,7 +118,7 @@ fn run() -> Result<(), String> {
     let mut dump = Dump { net, session, asked: 0, out: Map::new() };
 
     println!("What Spotify answers:");
-    // Hush doesn't ask for the right to see who you follow, so that one is refused.
+    // Refused if the session is older than the button to follow artists.
     for path in [
         "me",
         "me/player",

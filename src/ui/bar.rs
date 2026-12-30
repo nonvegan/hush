@@ -8,8 +8,8 @@ use crate::icons::{self, Icon};
 use crate::model::{Kind, Named, Shelf};
 use crate::theme::{self, Palette};
 use eframe::egui::{
-    self, Align2, FontId, Id, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response, Role, Ui, WidgetInfo, pos2,
-    vec2,
+    self, Align2, FontId, Id, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response, Role, Sense, Ui, WidgetInfo,
+    pos2, vec2,
 };
 
 pub(super) const HEIGHT: f32 = 84.0;
@@ -187,6 +187,16 @@ impl App {
     pub(super) fn volume(&self, ui: &Ui, rail: Rect, acts: &mut Vec<Act>, p: Palette) -> bool {
         let Some(volume) = self.now.volume else { return false };
         let hit = rail.expand2(vec2(4.0, 10.0));
+        if self.now.fixed {
+            let response = ui.interact(hit, Id::unique("volume"), Sense::hover());
+            response.widget_info(|| WidgetInfo::slider(false, f64::from(volume), "Volume"));
+            let round = rail.height() / 2.0;
+            let loud = rail.with_max_x(rail.left() + rail.width() * f32::from(volume) / 100.0);
+            ui.painter().rect_filled(rail, round, p.rail);
+            ui.painter().rect_filled(loud, round, p.faint);
+            response.on_hover_text(self.elsewhere());
+            return false;
+        }
         let (response, slide) =
             widgets::slider(ui, Id::unique("volume"), hit, rail, f32::from(volume) / 100.0, 0.05, "Volume", p);
         if let Some(slide) = slide {
@@ -198,9 +208,22 @@ impl App {
         response.hovered()
     }
 
+    /// Where to change a volume that can't be changed from here.
+    fn elsewhere(&self) -> String {
+        format!("Change the volume on {}", self.now.device.as_deref().unwrap_or("the device itself"))
+    }
+
     pub(super) fn mute(&self, ui: &Ui, at: Pos2, over_slider: bool, acts: &mut Vec<Act>, p: Palette) {
         let Some(volume) = self.now.volume else { return };
         let (icon, label) = if volume == 0 { (Icon::Muted, "Unmute (M)") } else { (Icon::Volume, "Mute (M)") };
+        if self.now.fixed {
+            let response =
+                ui.interact(Rect::from_center_size(at, vec2(32.0, 32.0)), Id::unique("mute"), Sense::hover());
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, false, "Mute"));
+            icons::draw(ui.painter(), icon, at, 16.0, p.faint, p.side);
+            response.on_hover_text(self.elsewhere());
+            return;
+        }
         let button = Button { icon, size: 16.0, label, on: false };
         let mute = widgets::button(ui, Id::unique("mute"), at, &button, p, p.side);
         if mute.clicked() {
@@ -348,5 +371,5 @@ pub(crate) fn artist_page(artist: &Named) -> Page {
         owner: None,
         shared: false,
     };
-    Page::List(Source::Artist(artist.id.clone()), Some(shelf))
+    Page::List(Source::Artist(artist.clone()), Some(shelf))
 }

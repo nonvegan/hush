@@ -4,7 +4,8 @@
 //!
 //! Also prints how long the interface needs per frame.
 //!
-//! With `HUSH_SHOTS=editing` it draws only how playlists are changed, with `HUSH_SHOTS=bars` only the bars on the cover.
+//! With `HUSH_SHOTS=editing` it draws only how playlists are changed, with `HUSH_SHOTS=bars` only the bars on the cover,
+//! and with `HUSH_SHOTS=artist` only the page of an artist.
 //!
 //! With a second folder it draws only the home page, with the music in there: `answers.json` holds
 //! what Spotify would say to each path, and `covers` the pictures.
@@ -345,6 +346,31 @@ fn bars(out: &Path, root: &Path) {
     }
 }
 
+/// The page of an artist, in windows of different sizes and further down.
+fn artist(out: &Path, root: &Path) {
+    let mock = Mock::start(covers(), Duration::from_millis(1));
+    for (name, theme, size) in [
+        ("dark", Theme::Dark, vec2(1280.0, 1380.0)),
+        ("light", Theme::Light, vec2(1280.0, 800.0)),
+        ("small", Theme::Dark, vec2(640.0, 460.0)),
+        ("wide", Theme::Dark, vec2(2200.0, 1080.0)),
+    ] {
+        let mut s = Stage::new(&root.join("artist"), &mock, theme, true, size);
+        s.scale = 1.0;
+        s.app.show_artist();
+        s.settle();
+        s.point(300.0, 330.0);
+        s.save(out.join(format!("artist-{name}.png")));
+        s.wheel(-600.0);
+        s.settle();
+        s.wheel(-600.0);
+        s.save(out.join(format!("artist-{name}-down.png")));
+        s.app.show_singles();
+        s.settle();
+        s.save(out.join(format!("artist-{name}-singles.png")));
+    }
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("give a folder for the pictures"));
     std::fs::create_dir_all(&out).unwrap();
@@ -357,6 +383,7 @@ fn main() {
     match std::env::var("HUSH_SHOTS").as_deref() {
         Ok("editing") => return editing(&out, &root),
         Ok("bars") => return bars(&out, &root),
+        Ok("artist") => return artist(&out, &root),
         _ => {}
     }
     let mock = Mock::start(covers(), Duration::from_millis(1));

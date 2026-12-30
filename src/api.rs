@@ -33,6 +33,41 @@ impl Tab {
     }
 }
 
+/// How many pages of followed artists are asked for, at most.
+const FOLLOWED: usize = 20;
+
+/// What an artist has made, in the groups that Spotify knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Release {
+    Albums,
+    Singles,
+    /// Albums of others, with a song or more by the artist.
+    Guest,
+    Compilations,
+}
+
+impl Release {
+    pub const ALL: [Self; 4] = [Self::Albums, Self::Singles, Self::Guest, Self::Compilations];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Albums => "Albums",
+            Self::Singles => "Singles and EPs",
+            Self::Guest => "Appears on",
+            Self::Compilations => "Compilations",
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Albums => "album",
+            Self::Singles => "single",
+            Self::Guest => "appears_on",
+            Self::Compilations => "compilation",
+        }
+    }
+}
+
 /// Where a list comes from. Also the key it is remembered under while the app runs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -51,7 +86,13 @@ pub enum Source {
     Queue,
     Playlist(Text),
     Album(Text),
-    Artist(Text),
+    /// A few songs of an artist, and the page that shows them with everything else.
+    Artist(Named),
+    Releases(Text, Release),
+    /// The songs of an artist that were played most lately, from what is remembered.
+    Heard(Text),
+    /// The artists that the user follows, by name.
+    Following,
     Search(Text, Tab),
 }
 
@@ -60,16 +101,17 @@ impl Source {
     pub fn page(&self) -> usize {
         match self {
             Self::Playlist(_) => 100,
-            Self::Artist(_) | Self::Search(..) => 10,
+            Self::Artist(_) | Self::Releases(..) | Self::Heard(_) | Self::Search(..) => 10,
             // Always all of it, put together from what Spotify tells and what is remembered.
             Self::Recent | Self::Often | Self::Played => recent::SONGS,
+            Self::Following => 50 * FOLLOWED,
             _ => 50,
         }
     }
 
     /// Whether it may be kept for the next start. Searches and what comes next may not.
     pub fn lasting(&self) -> bool {
-        !matches!(self, Self::Queue | Self::Search(..))
+        !matches!(self, Self::Queue | Self::Search(..) | Self::Heard(_))
     }
 
     /// The URI to play a list by, for the kinds Spotify accepts as a whole.
@@ -147,6 +189,8 @@ pub struct Account {
     pub id: Text,
     /// Whether Hush may change playlists.
     pub changes: bool,
+    /// Whether it may follow artists.
+    pub follows: bool,
 }
 
 /// What can be done to a playlist. Places are counted from 0.
@@ -367,8 +411,43 @@ impl Api {
                 let page: RawPage<RawTrack> = self.get(&format!("albums/{id}/tracks?limit={limit}&offset={offset}"))?;
                 one(page.total, songs(page.items, Some))
             }
-            Source::Artist(id) => {
-                let path = format!("artists/{id}/albums?include_groups=album,single&limit={limit}&offset={offset}");
+            Source::Artist(artist) => {
+                // Spotify no longer tells which songs of an artist are played most. A search puts them
+                // in much the same order, but also finds others with that name.
+                let q = net::encode(&format!("artist:\"{}\"", artist.name.replace('"', " ")));
+                let raw: RawSearch = self.get(&format!("search?q={q}&type=track&limit={limit}"))?;
+                let mut names = HashSet::new();
+                let songs = raw.tracks.items.into_iter().flatten().map(Track::from).filter(|song| {
+                    // The single and the album have the same song.
+                    song.artists.iter().any(|by| by.id == artist.id) && names.insert(song.name.to_lowercase())
+                });
+                let songs: Vec<_> = songs.map(Item::Track).collect();
+                one(songs.len(), songs)
+            }
+            Source::Heard(id) => {
+                let diary = self.diary.lock().unwrap_or_else(|e| e.into_inner());
+                let songs: Vec<_> = recent::heard(&diary, id).into_iter().take(limit).map(Item::Track).collect();
+                one(songs.len(), songs)
+            }
+            Source::Following => {
+                let mut artists = Vec::new();
+                let mut after = String::new();
+                // Spotify gives a mark for the next page here, so they can only be asked for in order.
+                for _ in 0..FOLLOWED {
+                    let path = format!("me/following?type=artist&limit=50{after}");
+                    let raw: RawFollowing = self.get_allowed(auth::FOLLOW[0], &path)?;
+                    artists.extend(raw.artists.items.into_iter().flatten().filter_map(RawArtist::shelf));
+                    match raw.artists.cursors.after.filter(|mark| !mark.is_empty()) {
+                        Some(mark) => after = format!("&after={}", net::encode(&mark)),
+                        None => break,
+                    }
+                }
+                artists.sort_by_cached_key(|artist| artist.name.to_lowercase());
+                one(artists.len(), artists.into_iter().map(Item::Shelf).collect())
+            }
+            Source::Releases(id, release) => {
+                let group = release.word();
+                let path = format!("artists/{id}/albums?include_groups={group}&limit={limit}&offset={offset}");
                 let page: RawPage<RawAlbum> = self.get(&path)?;
                 one(page.total, shelves(page.items, RawAlbum::shelf))
             }
@@ -609,11 +688,15 @@ impl Api {
         }
         let id = Text::from(raw.id);
         *self.who.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
-        Ok(Account { id, changes: self.may_change() })
+        Ok(Account { id, changes: self.may_change(), follows: self.may_follow() })
     }
 
     fn may_change(&self) -> bool {
         !auth::CHANGE.iter().any(|scope| self.session.lacks(scope))
+    }
+
+    fn may_follow(&self) -> bool {
+        !auth::FOLLOW.iter().any(|scope| self.session.lacks(scope))
     }
 
     /// Goes on with what an earlier session of the same account knew. Returns false, and knows nothing,
@@ -687,6 +770,12 @@ impl Api {
     }
 
     pub fn save(&self, uri: &str, saved: bool) -> Result<(), Error> {
+        if uri.starts_with("spotify:artist:") {
+            self.session.token(None)?;
+            if !self.may_follow() {
+                return Err(Error::Permission);
+            }
+        }
         let method = if saved { Method::Put } else { Method::Delete };
         self.act(method, &format!("me/library?uris={}", net::encode(uri)), None)
     }

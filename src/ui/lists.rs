@@ -6,7 +6,7 @@ use super::edit::{self, Ask, Carry, Held, Mine, Own, Rows};
 use super::motion;
 use super::widgets::{self, Art, Button};
 use super::{Act, App, Do, List, Page};
-use crate::api::{Source, Tab};
+use crate::api::{Release, Source, Tab};
 use crate::engine::Playing;
 use crate::icons::{self, Icon};
 use crate::model::{Item, Kind, Shelf, Text, Track, link};
@@ -26,7 +26,7 @@ pub(super) const INSET: f32 = 20.0;
 /// The names of the columns.
 const TITLES: f32 = 34.0;
 /// What stays of the header once it has scrolled away.
-const STRIP: f32 = 56.0;
+pub(super) const STRIP: f32 = 56.0;
 /// The header in a small window, with the buttons beside the name.
 const COMPACT: f32 = LEAD + 84.0 + 16.0;
 /// Above the first thing on a page.
@@ -56,6 +56,7 @@ impl App {
                     }
                 }
             }
+            Page::List(Source::Artist(artist), Some(shelf)) => self.artist(ui, &artist, &shelf, acts, p),
             Page::List(source, shelf) => self.list(ui, &source, shelf.as_ref(), true, acts, p),
         }
     }
@@ -131,7 +132,8 @@ impl App {
             return;
         }
 
-        let shelves = matches!(source, Source::Albums | Source::Playlists | Source::Artist(_) | Source::TopArtists)
+        let shelves = matches!(source, Source::Albums | Source::Playlists | Source::Releases(..))
+            || matches!(source, Source::TopArtists | Source::Following)
             || matches!(source, Source::Search(_, tab) if *tab != Tab::Songs);
         let show = Show::fitting(width, source);
         let (columns, card, height) = match shelves {
@@ -187,7 +189,7 @@ impl App {
                                 id,
                                 shelf,
                                 chosen,
-                                false,
+                                cards::About::of(source),
                                 &self.now,
                                 Own { pinned: &self.config.pinned, mine: self.edits.mine.as_deref() },
                                 &mut art,
@@ -274,12 +276,12 @@ impl App {
 }
 
 /// What the top of a list says and offers.
-struct Header<'a> {
+pub(super) struct Header<'a> {
     source: &'a Source,
     shelf: Option<&'a Shelf>,
     name: Text,
     kind: &'static str,
-    detail: String,
+    pub detail: String,
     /// Can be started as a whole.
     starts: bool,
     /// Has songs that can be shuffled.
@@ -291,23 +293,26 @@ struct Header<'a> {
     own: bool,
     /// The place for new playlists.
     adds: bool,
+    /// Whether the user follows this artist, if that is known.
+    pub follow: Option<bool>,
 }
 
 impl<'a> Header<'a> {
-    fn new(source: &'a Source, shelf: Option<&'a Shelf>, list: &List, now: &Playing, mine: Option<&Mine>) -> Self {
+    pub fn new(source: &'a Source, shelf: Option<&'a Shelf>, list: &List, now: &Playing, mine: Option<&Mine>) -> Self {
         let total = list.total.or(shelf.and_then(|s| s.count));
         let unit = match source {
             Source::Albums => "album",
             Source::Playlists => "playlist",
-            Source::Artist(_) => "release",
-            Source::TopArtists => "artist",
+            Source::Releases(_, Release::Singles) => "release",
+            Source::Releases(..) => "album",
+            Source::TopArtists | Source::Following => "artist",
             _ => "song",
         };
         let mut parts = Vec::new();
         if let Some(shelf) = shelf.filter(|s| s.kind != Kind::Artist && !s.detail.is_empty()) {
             parts.push(shelf.detail.to_string());
         }
-        if let Some(total) = total {
+        if let Some(total) = total.filter(|_| !matches!(source, Source::Artist(_))) {
             parts.push(count(total, unit));
         }
         match source {
@@ -335,26 +340,27 @@ impl<'a> Header<'a> {
                 (Source::Recent | Source::Played, _) => "Recently played".into(),
                 (Source::TopSongs, _) => "Your top songs".into(),
                 (Source::TopArtists, _) => "Your top artists".into(),
+                (Source::Following, _) => "Artists you follow".into(),
                 (_, Some(shelf)) => shelf.name.clone(),
                 _ => "".into(),
             },
             kind: match source {
                 Source::Album(_) => "Album",
                 Source::Artist(_) => "Artist",
+                Source::Releases(_, release) => release.label(),
                 Source::Playlist(_) | Source::Liked => "Playlist",
                 _ => "",
             },
             detail: parts.join(" · "),
-            starts: total != Some(0)
-                && matches!(
-                    source,
-                    Source::Liked | Source::TopSongs | Source::Playlist(_) | Source::Album(_) | Source::Artist(_)
-                ),
+            starts: matches!(source, Source::Artist(_) | Source::Releases(..))
+                || total != Some(0)
+                    && matches!(source, Source::Liked | Source::TopSongs | Source::Playlist(_) | Source::Album(_)),
             songs: matches!(source, Source::Liked | Source::TopSongs | Source::Playlist(_) | Source::Album(_)),
             plays: here && now.playing,
             paused: here && !now.playing,
             own: matches!(source, Source::Playlist(id) if mine.is_some_and(|mine| mine.owns(id))),
             adds: *source == Source::Playlists && mine.is_some(),
+            follow: None,
         }
     }
 
@@ -363,7 +369,7 @@ impl<'a> Header<'a> {
         self.kind.is_empty()
     }
 
-    fn height(&self, room: egui::Vec2) -> f32 {
+    pub fn height(&self, room: egui::Vec2) -> f32 {
         match self.plain() {
             true => 74.0,
             // In a small window the songs matter more than the cover.
@@ -385,7 +391,7 @@ impl<'a> Header<'a> {
         if self.plays { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") }
     }
 
-    fn draw(&self, ui: &Ui, rect: Rect, art: &mut Art<'_>, acts: &mut Vec<Act>) {
+    pub fn draw(&self, ui: &Ui, rect: Rect, art: &mut Art<'_>, acts: &mut Vec<Act>) {
         let p = art.p;
         let left = rect.left() + EDGE + 4.0;
         if self.plain() {
@@ -423,10 +429,17 @@ impl<'a> Header<'a> {
             icons::draw(ui.painter(), Icon::Heart, square.center(), side * 0.36, p.text, p.chosen);
         } else {
             let cover = self.shelf.and_then(|s| s.cover.as_ref());
-            art.draw(ui, square, cover, matches!(self.source, Source::Artist(_)));
+            art.draw(ui, square, cover, matches!(self.source, Source::Artist(_) | Source::Releases(..)));
         }
         let x = square.right() + 24.0;
-        let room = rect.right() - x - EDGE - if compact { 140.0 } else { 0.0 };
+        let room = rect.right()
+            - x
+            - EDGE
+            - match (compact, self.follow) {
+                (true, Some(_)) => 230.0,
+                (true, None) => 140.0,
+                _ => 0.0,
+            };
         // Long names get smaller letters before they get cut off.
         let size = [54.0, 40.0, 32.0, 26.0].into_iter().find(|size| {
             let wide = ui.painter().layout_job(theme::line(&self.name, *size, 780.0, p.text, f32::INFINITY));
@@ -453,7 +466,16 @@ impl<'a> Header<'a> {
             true => (square.center().y, rect.right() - EDGE - 24.0, 40.0, [-44.0, -38.0]),
             false => (square.bottom() + 40.0, left + 23.0, 46.0, [50.0, 42.0]),
         };
-        let x = self.buttons(ui, pos2(x, y), size, steps, acts, p);
+        let mut x = self.buttons(ui, pos2(x, y), size, steps, acts, p);
+        if let (Some(follow), Some(artist)) = (self.follow, self.shelf) {
+            let label = if follow { "Following" } else { "Follow" };
+            let wide = widgets::pill_width(ui, label);
+            let left = if compact { x + 16.0 - wide } else { x - 16.0 };
+            if widgets::pill(ui, Id::unique("follow"), pos2(left, y), label, false, p).clicked() {
+                acts.push(Act::Follow(artist.clone(), !follow));
+            }
+            x = if compact { left - 22.0 } else { left + wide + 24.0 };
+        }
         if let Some(url) = self.shelf.and_then(|s| link(&s.uri())) {
             let button = Button { icon: Icon::More, size: 17.0, label: "More", on: false };
             let more = widgets::button(ui, Id::unique("header-more"), pos2(x, y), &button, p, p.back);
@@ -495,7 +517,7 @@ impl<'a> Header<'a> {
     }
 
     /// The header in one line.
-    fn strip(&self, ui: &Ui, rect: Rect, acts: &mut Vec<Act>, p: Palette) {
+    pub fn strip(&self, ui: &Ui, rect: Rect, acts: &mut Vec<Act>, p: Palette) {
         let mut x = rect.left() + EDGE + 4.0;
         let y = rect.center().y;
         if self.starts {
@@ -526,7 +548,8 @@ impl Show {
         Self {
             cover: !on_album,
             album: !on_album && width >= if played { 780.0 } else { 600.0 },
-            added: matches!(source, Source::Liked | Source::Playlist(_)) && width >= 780.0 || played && width >= 520.0,
+            added: matches!(source, Source::Liked | Source::Playlist(_)) && width >= 780.0
+                || (played || matches!(source, Source::Heard(_))) && width >= 520.0,
             played,
         }
     }

@@ -11,16 +11,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
-/// What the app may do. No email, no follower data, no changes to playlists.
+/// What the app may do. No email, and nothing about who follows the user.
 pub const SCOPES: &str = "user-read-playback-state user-modify-playback-state \
     user-library-read user-library-modify playlist-read-private playlist-read-collaborative \
-    user-read-recently-played user-top-read playlist-modify-public playlist-modify-private";
+    user-read-recently-played user-top-read playlist-modify-public playlist-modify-private \
+    user-follow-read user-follow-modify";
 
 /// These came later. A session from before works without them.
 pub const PLAYED: &str = "user-read-recently-played";
 pub const MOST_PLAYED: &str = "user-top-read";
 /// Which of the two a change needs depends on who can see the playlist, so both are asked for.
 pub const CHANGE: [&str; 2] = ["playlist-modify-public", "playlist-modify-private"];
+/// To see which artists the user follows, and to follow others.
+pub const FOLLOW: [&str; 2] = ["user-follow-read", "user-follow-modify"];
 
 /// Goes into the app's settings on Spotify's dashboard. With PKCE any port matches.
 pub const REDIRECT: &str = "http://127.0.0.1:8989/callback";

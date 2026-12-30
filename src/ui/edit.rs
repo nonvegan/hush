@@ -66,6 +66,8 @@ pub(crate) enum Ask {
     },
     /// The right to change playlists, which sessions from earlier versions don't have.
     Allow,
+    /// The right to follow artists, which came later still.
+    AllowFollow,
 }
 
 /// A song that is being dragged.
@@ -124,10 +126,11 @@ impl App {
     }
 
     pub(super) fn known(&mut self, ctx: &egui::Context, account: Account) {
-        let changes = account.changes;
+        let (changes, follows) = (account.changes, account.follows);
         self.edits.account = Some(account);
         self.count_mine();
-        if let Some(act) = self.edits.wanted.take().filter(|_| changes) {
+        let may = |act: &Act| if matches!(act, Act::Follow(..)) { follows } else { changes };
+        if let Some(act) = self.edits.wanted.take().filter(may) {
             self.run(ctx, vec![act]);
         }
     }
@@ -150,6 +153,63 @@ impl App {
             self.question(Ask::Allow);
         }
         may
+    }
+
+    /// Whether the user follows this artist. Nothing if that isn't known.
+    pub(super) fn follows(&self, artist: &Shelf) -> Option<bool> {
+        if let Some(saved) = self.saved.get(&*artist.uri()) {
+            return Some(*saved);
+        }
+        let list = self.lists.get(&Source::Following)?;
+        // Then the button asks for the permission.
+        if list.failed == Some(Error::Permission) {
+            return Some(false);
+        }
+        list.total.map(|_| self.followed_at(&artist.id).is_some())
+    }
+
+    fn followed_at(&self, id: &str) -> Option<usize> {
+        let slots = &self.lists.get(&Source::Following)?.slots;
+        slots.iter().position(|slot| matches!(slot, Some(Item::Shelf(s)) if *s.id == *id))
+    }
+
+    pub(super) fn follow(&mut self, artist: Shelf, follow: bool) {
+        let list = self.lists.get(&Source::Following);
+        let refused = list.is_some_and(|l| l.failed == Some(Error::Permission));
+        if refused || self.edits.account.as_ref().is_some_and(|account| !account.follows) {
+            self.edits.wanted = Some(Act::Follow(artist, follow));
+            return self.question(Ask::AllowFollow);
+        }
+        // On screen at once, where it will be when the list is fetched again.
+        let at = self.followed_at(&artist.id);
+        let uri = Text::from(artist.uri());
+        if let Some(list) = self.lists.get_mut(&Source::Following).filter(|l| l.total.is_some()) {
+            match at {
+                Some(at) if !follow => drop(list.slots.remove(at)),
+                None if follow => {
+                    let name = artist.name.to_lowercase();
+                    let before =
+                        |slot: &Option<Item>| matches!(slot, Some(Item::Shelf(s)) if s.name.to_lowercase() < name);
+                    let place = list.slots.partition_point(before);
+                    list.slots.insert(place, Some(Item::Shelf(artist)));
+                }
+                _ => {}
+            }
+            list.total = Some(list.slots.len());
+        }
+        self.saved.insert(uri.clone(), follow);
+        self.engine.load(crate::engine::Job::Save(uri, follow));
+    }
+
+    /// Spotify knows of it now. A list that was fetched meanwhile may not.
+    pub(super) fn followed(&mut self, uri: &str) {
+        let Some(id) = uri.strip_prefix("spotify:artist:") else { return };
+        let follows = self.saved.get(uri) == Some(&true);
+        if self.followed_at(id).is_some() != follows
+            && let Some(list) = self.lists.get_mut(&Source::Following)
+        {
+            list.renew();
+        }
     }
 
     pub(super) fn question(&mut self, ask: Ask) {
@@ -342,7 +402,7 @@ impl App {
         let before = self.views[..=self.at].iter().filter(|view| there(view)).count();
         self.views.retain(|view| !there(view));
         if self.views.is_empty() {
-            self.views.push(super::View { page: Page::Home, selected: None });
+            self.views.push(super::View::of(Page::Home));
         }
         self.at = self.at.saturating_sub(before).min(self.views.len() - 1);
         self.count_mine();
@@ -389,8 +449,14 @@ impl App {
                     );
                     done = buttons(ui, "Delete", true, &mut acts, p);
                 }
-                Ask::Allow => {
-                    heading(ui, "Let Hush change your playlists?");
+                Ask::Allow | Ask::AllowFollow => {
+                    heading(
+                        ui,
+                        match ask {
+                            Ask::Allow => "Let Hush change your playlists?",
+                            _ => "Let Hush see and change which artists you follow?",
+                        },
+                    );
                     if let Some(link) = &self.allowing {
                         says(ui, "Finish in your browser. Hush continues by itself.");
                         ui.add_space(18.0);

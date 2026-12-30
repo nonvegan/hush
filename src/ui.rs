@@ -7,6 +7,7 @@ macro_rules! ctrl {
     };
 }
 
+mod artist;
 mod bar;
 mod cards;
 mod days;
@@ -25,7 +26,7 @@ mod top;
 mod wheel;
 mod widgets;
 
-use crate::api::{At, Chunk, Repeat, Source, Start, Tab};
+use crate::api::{At, Chunk, Release, Repeat, Source, Start, Tab};
 use crate::clock::Clock;
 use crate::config::{Config, Paths, Theme};
 use crate::engine::{Attention, Cmd, Engine, Job, Msg, Playing};
@@ -140,10 +141,13 @@ impl Page {
 
     /// The artist whose picture is still missing.
     fn faceless(&mut self) -> Option<(&Text, &mut Option<crate::model::Covers>)> {
-        match self {
-            Self::List(Source::Artist(id), Some(shelf)) if shelf.cover.is_none() => Some((id, &mut shelf.cover)),
-            _ => None,
-        }
+        let Self::List(source, Some(shelf)) = self else { return None };
+        let id = match source {
+            Source::Artist(artist) => &artist.id,
+            Source::Releases(id, _) => id,
+            _ => return None,
+        };
+        shelf.cover.is_none().then_some((id, &mut shelf.cover))
     }
 }
 
@@ -152,6 +156,14 @@ pub(crate) struct View {
     pub page: Page,
     /// Nothing is highlighted until the keyboard or a click chooses a row.
     pub selected: Option<usize>,
+    /// Shows all the songs it has, not just the first few.
+    pub all: bool,
+}
+
+impl View {
+    pub fn of(page: Page) -> Self {
+        Self { page, selected: None, all: false }
+    }
 }
 
 pub(crate) enum Stage {
@@ -177,10 +189,14 @@ pub(crate) enum Act {
     /// Starts anywhere in a list of songs, with shuffle on.
     Shuffled(Source),
     Select(usize),
+    /// Shows all songs on the page of an artist, or only the first few.
+    Songs(bool),
     /// Shows the songs of a group that were played, or hides them again.
     Unfold(days::Name),
     Enqueue(Text),
     Save(Text, bool),
+    /// Follows an artist, or no longer.
+    Follow(Shelf, bool),
     /// Adds a song to the end of a playlist.
     AddTo(Text, Text),
     /// Takes the song at a place out of a playlist.
@@ -393,7 +409,7 @@ impl App {
             config,
             stage,
             lists: HashMap::new(),
-            views: vec![View { page: Page::Home, selected: None }],
+            views: vec![View::of(Page::Home)],
             at: 0,
             reveal: false,
             now: Playing::default(),
@@ -515,7 +531,7 @@ impl App {
                 self.heard.clear();
                 self.edits.account = None;
                 self.edits.mine = None;
-                if self.edits.ask == Some(edit::Ask::Allow) {
+                if matches!(self.edits.ask, Some(edit::Ask::Allow | edit::Ask::AllowFollow)) {
                     self.edits.ask = None;
                 }
                 // For the home page, also if the window isn't open yet.
@@ -565,13 +581,22 @@ impl App {
                 self.now.set_playing(false);
                 self.pick_device = true;
             }
-            Msg::Saved(uri, saved) => drop(self.saved.insert(uri, saved)),
+            Msg::Saved(uri, saved) => {
+                self.saved.insert(uri.clone(), saved);
+                self.followed(&uri);
+            }
             Msg::SaveFailed(uri, before, error) => {
                 // A playlist that couldn't be deleted is still there.
                 if uri.starts_with("spotify:playlist:") {
                     self.lists.remove(&Source::Playlists);
                 }
-                self.saved.insert(uri, before);
+                self.saved.insert(uri.clone(), before);
+                if uri.starts_with("spotify:artist:") {
+                    self.lists.remove(&Source::Following);
+                    if error == Error::Permission {
+                        return self.question(edit::Ask::AllowFollow);
+                    }
+                }
                 self.say(error.to_string());
             }
             Msg::Account(account) => self.known(ctx, account),
@@ -641,7 +666,7 @@ impl App {
         self.shown = "".into();
         self.place = None;
         self.player = Status::Off;
-        self.views = vec![View { page: Page::Home, selected: None }];
+        self.views = vec![View::of(Page::Home)];
         self.at = 0;
     }
 
@@ -741,6 +766,12 @@ impl App {
             self.engine.load(Job::Chunk(chunk.source.clone(), end));
         }
         let library = chunk.source == Source::Playlists;
+        if chunk.source == Source::Played {
+            // They are made from it.
+            for (_, list) in self.lists.iter_mut().filter(|(source, _)| matches!(source, Source::Heard(_))) {
+                list.renew();
+            }
+        }
         let list = self.lists.entry(chunk.source).or_default();
         list.failed = None;
         list.hold = None;
@@ -834,7 +865,7 @@ impl App {
             self.freshen(&Source::Recent);
         }
         self.views.truncate(self.at + 1);
-        self.views.push(View { page, selected: None });
+        self.views.push(View::of(page));
         if self.views.len() > 60 {
             self.views.remove(0);
         }
@@ -844,7 +875,7 @@ impl App {
     /// The picture of an artist whose page was open before.
     fn portrait(&self, id: &Text) -> Option<crate::model::Covers> {
         self.views.iter().find_map(|view| match &view.page {
-            Page::List(Source::Artist(artist), Some(shelf)) if artist == id => shelf.cover.clone(),
+            Page::List(Source::Artist(artist), Some(shelf)) if artist.id == *id => shelf.cover.clone(),
             _ => None,
         })
     }
@@ -860,7 +891,7 @@ impl App {
         if self.large() {
             // From one to the other. Going back leads to where both were opened.
             let at = self.at;
-            self.views[at] = View { page, selected: None };
+            self.views[at] = View::of(page);
         } else {
             self.open(page);
         }
@@ -871,6 +902,11 @@ impl App {
     }
 
     fn freshen(&mut self, source: &Source) {
+        if let Source::Artist(artist) = source {
+            for release in Release::ALL {
+                self.freshen(&Source::Releases(artist.id.clone(), release));
+            }
+        }
         if let Some(list) = self.lists.get_mut(source)
             && (list.since.elapsed() > FRESH || list.failed.is_some() || *source == Source::Queue)
         {
@@ -886,8 +922,8 @@ impl App {
         self.clock = Clock::read();
         self.autostart = startup::on();
         self.want_heart();
-        let sources = [self.source(), Some(Source::Playlists), Some(Source::Albums), Some(Source::Recent)];
-        sources.iter().flatten().for_each(|source| self.freshen(source));
+        let library = [Source::Playlists, Source::Albums, Source::Recent, Source::Following].map(Some);
+        [self.source()].iter().chain(&library).flatten().for_each(|source| self.freshen(source));
     }
 
     /// Nothing to play on, and only the window can ask where.
@@ -907,11 +943,25 @@ impl App {
     }
 
     fn reload(&mut self) {
-        let home = [Source::Playlists, Source::Recent, Source::TopSongs, Source::TopArtists, Source::Albums];
+        let home = [
+            Source::Playlists,
+            Source::Recent,
+            Source::TopSongs,
+            Source::TopArtists,
+            Source::Albums,
+            Source::Following,
+        ];
         let sources = [self.source()].into_iter().chain(home.map(Some)).collect::<Vec<_>>();
         for source in sources.iter().flatten() {
             if let Some(list) = self.lists.get_mut(source) {
                 list.renew();
+            }
+            if let Source::Artist(artist) = source {
+                for release in Release::ALL {
+                    if let Some(list) = self.lists.get_mut(&Source::Releases(artist.id.clone(), release)) {
+                        list.renew();
+                    }
+                }
             }
         }
         self.engine.send(Cmd::Refresh);
@@ -940,6 +990,11 @@ impl App {
                     let at = self.at;
                     self.views[at].selected = Some(index);
                 }
+                Act::Songs(all) => {
+                    let at = self.at;
+                    self.views[at].all = all;
+                    self.views[at].selected = None;
+                }
                 Act::Unfold(name) => {
                     if !self.unfolded.remove(&name) {
                         self.unfolded.insert(name);
@@ -950,6 +1005,7 @@ impl App {
                     self.say("Added to the queue");
                 }
                 Act::Save(uri, saved) => self.save(uri, saved),
+                Act::Follow(artist, follow) => self.follow(artist, follow),
                 Act::AddTo(..) | Act::TakeOut(..) | Act::Shift(..) | Act::Ask(_) if !self.may_change(&act) => {}
                 Act::AddTo(list, song) => self.add_to(list, song),
                 Act::TakeOut(list, at) => self.take_out(list, at),
@@ -963,7 +1019,7 @@ impl App {
                         self.freshen(source);
                     }
                     let at = self.at;
-                    self.views[at] = View { page, selected: None };
+                    self.views[at] = View::of(page);
                 }
                 Act::Allow(true) => {
                     let id = self.config.client_id.clone();
@@ -1005,6 +1061,7 @@ impl App {
 
     pub(crate) fn act(&mut self, what: Do) {
         let cmd = match what {
+            Do::Volume(_) | Do::Mute if self.now.fixed => return,
             Do::Save => {
                 if let Some(track) = self.now.track.as_ref().filter(|t| t.playable) {
                     self.save(track.uri.clone(), !self.liked());
@@ -1236,9 +1293,9 @@ impl App {
             if self.view().page == Page::Search && self.tab.is_none() {
                 last = last.min(self.tops.max(1) - 1);
             }
-            // There the songs are part of groups.
-            let days = source == Source::Recent;
-            if days {
+            // There the songs come from more than one list.
+            let mixed = matches!(source, Source::Recent | Source::Artist(_));
+            if mixed {
                 last = self.lines.len().saturating_sub(1);
             }
             let columns = self.columns;
@@ -1292,7 +1349,7 @@ impl App {
             if (searching || selected.is_some()) && hit(Modifiers::NONE, Key::Enter) {
                 if searching && !self.settled() {
                     self.hasty = true;
-                } else if days {
+                } else if mixed {
                     match self.lines.get(row).cloned() {
                         Some(days::Line::Group(name)) => self.run(ctx, vec![Act::Unfold(name)]),
                         Some(days::Line::Song(source, index)) => self.play(&source, index),
@@ -1303,9 +1360,9 @@ impl App {
                 }
             }
             if !typing && !focused {
-                let (source, at) = match selected.and_then(|row| self.lines.get(row)).filter(|_| days) {
+                let (source, at) = match selected.and_then(|row| self.lines.get(row)).filter(|_| mixed) {
                     Some(days::Line::Song(source, index)) => (source, Some(*index)),
-                    _ => (&source, selected.filter(|_| !days)),
+                    _ => (&source, selected.filter(|_| !mixed)),
                 };
                 let chosen = match self.lists.get(source).and_then(|l| l.slots.get(at?)) {
                     Some(Some(Item::Track(t))) if t.playable => Some(t.uri.clone()),

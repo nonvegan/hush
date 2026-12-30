@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 pub type Text = Arc<str>;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Named {
     pub name: Text,
     pub id: Text,
@@ -184,6 +184,7 @@ raw!(RawPlaylistItem { item: Option<RawTrack>, track: Option<RawTrack>, is_local
 raw!(RawSavedAlbum { album: Option<RawAlbum> });
 raw!(RawDevice {
     id: Option<String>, is_active: bool, is_restricted: bool, name: String, r#type: String, volume_percent: Option<u8>,
+    supports_volume: Option<bool>,
 });
 raw!(RawDevices { devices: Vec<RawDevice> });
 raw!(RawContext { uri: String });
@@ -194,6 +195,9 @@ raw!(RawPlayback {
 raw!(RawPlay { track: Option<RawTrack>, played_at: String, context: Option<RawContext> });
 raw!(RawPlays { items: Vec<Option<RawPlay>> });
 raw!(RawQueue { queue: Vec<Option<RawTrack>> });
+raw!(RawCursors { after: Option<String> });
+raw!(RawFollowed { items: Vec<Option<RawArtist>>, cursors: RawCursors });
+raw!(RawFollowing { artists: RawFollowed });
 raw!(RawSearch {
     tracks: RawPage<RawTrack>, albums: RawPage<RawAlbum>, artists: RawPage<RawArtist>, playlists: RawPage<RawPlaylist>,
 });

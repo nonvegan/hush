@@ -48,6 +48,8 @@ pub struct Playing {
     pub shuffle: bool,
     pub repeat: Repeat,
     pub volume: Option<u8>,
+    /// The device tells its volume but takes no other, as many phones do.
+    pub fixed: bool,
     pub device: Option<Text>,
     /// Coming out of this computer, so commands skip the internet.
     pub local: bool,
@@ -64,6 +66,7 @@ impl Default for Playing {
             shuffle: false,
             repeat: Repeat::Off,
             volume: None,
+            fixed: false,
             device: None,
             local: false,
             context: None,
@@ -768,7 +771,7 @@ fn load(api: &Arc<Api>, job: Job, out: &Out, cache: &Cache) {
                     out.tell(api, Msg::Chunk(Chunk { source: source.clone(), offset, total, items, old: true }));
                 }
             }
-            if matches!(source, Source::Recent | Source::Played) {
+            if matches!(source, Source::Recent | Source::Played | Source::Heard(_)) {
                 recall(api, cache);
             }
             match api.chunk(&source, offset) {
@@ -1107,6 +1110,7 @@ impl Conductor {
                 let was = std::mem::replace(&mut self.now.local, active);
                 if active {
                     self.now.device = Some(soloist::DEVICE.into());
+                    self.now.fixed = false;
                     self.polls.clear();
                 } else if was {
                     self.now.device = None;
@@ -1233,6 +1237,7 @@ fn playing(raw: RawPlayback) -> Playing {
         shuffle: raw.shuffle_state,
         repeat: Repeat::parse(&raw.repeat_state),
         volume: device.volume_percent.map(|v| v.min(100)),
+        fixed: device.supports_volume == Some(false),
         device: (!device.name.is_empty()).then(|| device.name.into()),
         local: false,
         context: raw.context.map(|c| c.uri.into()),

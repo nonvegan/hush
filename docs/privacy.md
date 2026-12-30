@@ -24,11 +24,12 @@ as when you download Hush yourself.
 
 ## What it can do with your account
 
-Read and change playback, read and change your saved music, read and change your playlists, read what you played last (at
-most 50 songs) and what you play most. It does not ask for your email address. Playlists change only when you change them.
+Read and change playback, read and change your saved music, read and change your playlists, see which artists
+you follow and follow others, read what you played last (at most 50 songs) and what you play most. It does not ask for
+your email address. Playlists and the artists you follow change only when you change them.
 
-If you signed in with a version that couldn't change playlists, Hush asks before it sends you to Spotify for that
-permission, and everything else works without it.
+If you signed in with a version that couldn't change playlists or follow artists, Hush asks before it
+sends you to Spotify for that permission, and everything else works without it.
 
 ## What it stores
 

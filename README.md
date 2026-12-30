@@ -18,6 +18,7 @@ Your library, search, the queue and what is playing. No recommendations, no podc
 - **Your music first.** Home shows what you play most and what you played last, then your playlists and albums.
   Pin what you want at the top.
 - **Your playlists, to change.** Add songs, remove them, drag them to another place, and make new playlists.
+- **A page for every artist** with their songs, what you played of them and everything they released. Follow them there.
 - **Your colour** for the play button and everything that is on, or the one of the cover.
 - **Lyrics** that follow the song, if you turn them on.
 - **Bars on the large cover** that move with the music, if you turn them on. They follow the sound on Windows, when the
@@ -153,6 +154,8 @@ On a Mac it is `Cmd` instead of `Ctrl`. Right-click anything for more, such as "
 - **Your history** ends after 50 songs. Hush remembers up to 1,000 songs for 30 days, so "Recently played" gets better
   with time. What you played while Hush wasn't running can be missing.
 - **The eight tiles** of Spotify's own home page aren't available. Hush works out its own from what you play.
+- **An artist's most played songs**, biography and similar artists aren't available. The page of an artist shows the songs
+  that a search finds first, and everything they released.
 - **Its lyrics** aren't available either. They come from LRCLIB, which doesn't have every song.
 - **Requests are limited** for personal apps. Hush loads only what you look at, and says so when it has to wait.
 

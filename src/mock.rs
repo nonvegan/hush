@@ -435,7 +435,30 @@ impl Mock {
             ["me", "player", "recently-played"] => json!({ "items": (0..50).map(played).collect::<Vec<_>>() }),
             ["me", "top", "tracks"] => page(50, &|i| track(i * 29 + 4)),
             ["me", "top", "artists"] => page(11, &|i| artist(i * 3 + 1)),
-            ["artists", _, "albums"] => page(27, &album),
+            ["artists", id, "albums"] => {
+                // Every eleventh album is by the same artist.
+                let by = number_of(id);
+                let (total, first) = match query.split('&').find_map(|p| p.strip_prefix("include_groups=")) {
+                    Some("album") => (3, 0),
+                    Some("single") => (27, 3),
+                    Some("appears_on") => (14, 30),
+                    _ => (0, 0),
+                };
+                page(total, &|i| {
+                    let mut album = album(by + (first + i) * 11 + usize::from(first == 30));
+                    if first == 3 {
+                        album["album_type"] = "single".into();
+                        album["total_tracks"] = (if i % 4 == 1 { 5 } else { 1 }).into();
+                    }
+                    album
+                })
+            }
+            ["search"] if query.starts_with("q=artist%3A") => {
+                let name = crate::net::decode(query).unwrap_or_default();
+                let by = ARTISTS.iter().position(|artist| name.contains(artist)).unwrap_or(0);
+                // The last one is by somebody else with the same name.
+                json!({ "tracks": page(10, &|i| track(if i == 9 { by * 3 + 4 } else { (by + i * 11) * 3 })) })
+            }
             ["search"] => json!({
                 "tracks": page(240, &|i| track(i * 3 + 7)), "albums": page(40, &|i| album(i + 9)),
                 "artists": page(11, &artist),
@@ -455,6 +478,12 @@ impl Mock {
             ["me", "player", "queue"] if request.method == "GET" => {
                 json!({ "currently_playing": track(song), "queue": (song + 1..song + 21).map(track).collect::<Vec<_>>() })
             }
+            ["me", "following"] if query.contains("after=") => {
+                json!({ "artists": { "items": [artist(8)], "total": 4, "cursors": { "after": null } } })
+            }
+            ["me", "following"] => json!({ "artists": {
+                "items": [artist(1), artist(3), artist(7)], "total": 4, "cursors": { "after": "artist7" },
+            } }),
             ["me", "library", "contains"] => json!([true]),
             ["me", "player", "next"] => {
                 self.song.store(song + 1, Ordering::Relaxed);

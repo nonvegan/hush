@@ -1,7 +1,7 @@
 //! What the window does when Spotify is slow, refuses, or answers with less than expected.
 
 use super::{Act, App, Cover, Do, PLAYED, Page, Part, SETTLE, Stage, Step, TOP_SONGS};
-use crate::api::{Chunk, Source, Tab};
+use crate::api::{Chunk, Release, Source, Tab};
 use crate::config::{Config, Paths};
 use crate::engine::{Engine, Msg};
 use crate::mock::{Mock, Request};
@@ -673,7 +673,8 @@ fn the_home_page_needs_only_the_library_and_what_was_played() {
     window.app.open(Page::Home);
     window.until("albums and playlists", |a| loaded(a, &Source::Albums, 0..20) && loaded(a, &Source::Playlists, 0..18));
     window.run(Duration::from_millis(100));
-    let known = ["me/playlists", "me/albums", "me/tracks", "me/player", "me/top", "/playlists/", "/artists/"];
+    let known =
+        ["me/following", "me/playlists", "me/albums", "me/tracks", "me/player", "me/top", "/playlists/", "/artists/"];
     let known =
         [&known[..], &["me/library/contains", "api/token", "/image/", "/oembed?url=spotify%3Aplaylist"]].concat();
     // Whose playlists these are, for the menus.
@@ -863,6 +864,29 @@ fn mute_remembers_how_loud_it_was() {
     assert_eq!(window.app.now.volume, Some(0));
     window.press(Key::M, Modifiers::NONE);
     assert_eq!(window.app.now.volume, before);
+}
+
+#[test]
+fn a_volume_that_only_the_device_can_change_stays_as_it_is() {
+    let mut window = Window::open("fixed", |r| {
+        (r.method == "GET" && r.path.ends_with("me/player")).then(|| {
+            ok(json!({
+                "device": { "id": "dev2", "name": "Phone", "type": "Smartphone", "is_active": true,
+                    "volume_percent": 40, "supports_volume": false },
+                "is_playing": true, "progress_ms": 1000,
+            }))
+        })?
+    });
+    window.until("the player", |a| a.now.volume == Some(40));
+    let (slider, mute) = (window.place("volume"), window.place("mute").center());
+    window.click(slider.right() - 8.0, slider.center().y);
+    assert_eq!(window.app.now.volume, Some(40));
+    window.click(mute.x, mute.y);
+    window.press(Key::M, Modifiers::NONE);
+    window.press(Key::ArrowUp, Modifiers::COMMAND);
+    window.run(Duration::from_millis(100));
+    assert_eq!(window.app.now.volume, Some(40));
+    assert_eq!(window.asked("me/player/volume"), 0);
 }
 
 #[test]
@@ -1535,6 +1559,166 @@ fn an_artist_opened_from_a_song_gets_a_picture() {
     assert!(pictured(&window.app));
     window.run(Duration::from_millis(100));
     assert_eq!(alone(&window), 1);
+}
+
+fn mara() -> (crate::model::Named, Page) {
+    let artist = crate::model::Named { name: "Mara Quill".into(), id: "artist0".into() };
+    (artist.clone(), super::bar::artist_page(&artist))
+}
+
+#[test]
+fn the_page_of_an_artist_has_their_songs_and_what_they_released() {
+    let mut window = Window::open("artist", |_| None);
+    window.size = vec2(1080.0, 1500.0);
+    let (artist, page) = mara();
+    window.app.open(page);
+    let songs = Source::Artist(artist.clone());
+    let made = |release| Source::Releases("artist0".into(), release);
+    window.until("everything", |a| {
+        a.lists.get(&songs).is_some_and(|l| l.total.is_some())
+            && Release::ALL.iter().all(|r| a.lists.get(&made(*r)).is_some_and(|l| l.total.is_some()))
+    });
+    // The search also finds a song by somebody else.
+    let list = &window.app.lists[&songs];
+    assert_eq!(list.slots.len(), 9);
+    let theirs = |t: &Track| t.artists.iter().any(|by| by.id == artist.id);
+    assert!(list.slots.iter().all(|slot| matches!(slot, Some(Item::Track(t)) if theirs(t))));
+    let total = |release| window.app.lists[&made(release)].total;
+    assert_eq!(Release::ALL.map(total), [Some(3), Some(27), Some(14), Some(0)]);
+
+    // The keys go through the songs that are shown, and then through those that were played.
+    let heard = Source::Heard(artist.id.clone());
+    window.until("what was played", |a| a.lists.get(&heard).is_some_and(|l| l.total.is_some_and(|n| n > 0)));
+    window.frame(vec![]);
+    let played = window.app.lists[&heard].slots.len();
+    assert!(window.app.lists[&heard].slots.iter().all(|slot| matches!(slot, Some(Item::Track(t)) if theirs(t))));
+    let shown = played.min(TOP_SONGS);
+    window.press(Key::End, Modifiers::NONE);
+    assert_eq!(window.selected(), Some(TOP_SONGS + shown - 1));
+    window.press(Key::Enter, Modifiers::NONE);
+    let last = window.app.lists[&heard].slots[shown - 1].clone();
+    assert!(matches!((last, &window.app.now.track), (Some(Item::Track(a)), Some(b)) if a.uri == b.uri));
+    let all = window.place(("all", "Songs")).center();
+    window.click(all.x, all.y);
+    window.frame(vec![]);
+    for _ in 0..9 {
+        window.press(Key::ArrowDown, Modifiers::NONE);
+    }
+    assert_eq!(window.selected(), Some(8));
+    window.press(Key::Enter, Modifiers::NONE);
+    window.until("the song", |a| a.now.track.as_ref().is_some_and(theirs));
+
+    let all = window.place(("all", "Singles and EPs")).center();
+    window.click(all.x, all.y);
+    window.frame(vec![]);
+    assert!(matches!(&window.app.view().page, Page::List(source, Some(_)) if *source == made(Release::Singles)));
+    window.until("more singles", |a| loaded(a, &made(Release::Singles), 0..20));
+    // On the way back the songs are still open.
+    window.app.act(Do::Back);
+    assert!(window.app.view().all);
+}
+
+/// The names of the artists that the user follows.
+fn followed(app: &App) -> Vec<String> {
+    let slots = app.lists.get(&Source::Following).map_or(&[][..], |l| &l.slots);
+    slots.iter().flatten().map(|i| if let Item::Shelf(s) = i { s.name.to_string() } else { panic!() }).collect()
+}
+
+fn wishes(window: &Window) -> Vec<(String, String)> {
+    let seen = window.mock.seen().into_iter().filter(|r| r.path.contains("me/library?"));
+    seen.map(|r| (r.method, r.path.rsplit("%3A").next().unwrap().to_owned())).collect()
+}
+
+#[test]
+fn an_artist_is_followed_and_no_longer() {
+    let mut window = Window::open("follow", |_| None);
+    let (artist, page) = mara();
+    window.app.open(page);
+    window.until("who is followed", |a| a.lists.get(&Source::Following).is_some_and(|l| l.total.is_some()));
+    let before = ["Kestrel Avenue", "Nadia Brandt", "Saltworks", "The Low Rooms"];
+    assert_eq!(followed(&window.app), before);
+    let click = |window: &mut Window| {
+        let at = window.place("follow").center();
+        window.click(at.x, at.y);
+        window.frame(vec![]);
+    };
+    click(&mut window);
+    assert_eq!(followed(&window.app), [before[0], "Mara Quill", before[1], before[2], before[3]]);
+    window.until("the answer", |_| true);
+    click(&mut window);
+    assert_eq!(followed(&window.app), before);
+    let end = Instant::now() + Duration::from_secs(5);
+    while wishes(&window).last().is_none_or(|(method, _)| method != "DELETE") {
+        assert!(Instant::now() < end);
+        window.run(Duration::from_millis(20));
+    }
+    assert!(wishes(&window).iter().all(|(_, id)| *id == *artist.id));
+
+    // Refused: it is as it was, and that is said.
+    window.mock.script(|r| (r.method == "PUT" && r.path.contains("me/library")).then(|| (400, vec![], b"{}".to_vec())));
+    click(&mut window);
+    window.until("the refusal", |a| a.toast.is_some());
+    window.until("the list again", |a| followed(a) == before);
+    assert_eq!(window.app.saved.get("spotify:artist:artist0"), Some(&false));
+}
+
+#[test]
+fn following_asks_for_the_permission_first_and_then_goes_on() {
+    let token =
+        |scopes: &str| ok(json!({ "access_token": "a", "refresh_token": "r", "expires_in": 3600, "scope": scopes }));
+    let old = crate::auth::SCOPES.split(' ').filter(|s| !s.starts_with("user-follow")).collect::<Vec<_>>().join(" ");
+    let mut window = Window::open("may-follow", move |r| r.path.ends_with("api/token").then(|| token(&old)).flatten());
+    let (_, page) = mara();
+    window.app.open(page);
+    let refused = |a: &App| a.lists.get(&Source::Following).is_some_and(|l| l.failed == Some(Error::Permission));
+    window.until("the refusal", refused);
+    let at = window.place("follow").center();
+    window.click(at.x, at.y);
+    window.run(Duration::from_millis(100));
+    assert_eq!(window.app.edits.ask, Some(super::edit::Ask::AllowFollow));
+    assert!(wishes(&window).is_empty() && window.asked("me/following") == 0);
+
+    window.mock.script(move |r| r.path.ends_with("api/token").then(|| token(crate::auth::SCOPES)).flatten());
+    let ctx = window.ctx.clone();
+    window.app.run(&ctx, vec![Act::Allow(true)]);
+    window.until("the browser", |a| a.allowing.is_some());
+    allow_in_browser(&window.app.allowing.clone().unwrap());
+    window.until("the artist", |a| a.saved.get("spotify:artist:artist0") == Some(&true));
+    let end = Instant::now() + Duration::from_secs(5);
+    while wishes(&window).is_empty() {
+        assert!(Instant::now() < end);
+        window.run(Duration::from_millis(20));
+    }
+    assert_eq!(wishes(&window), [("PUT".to_owned(), "artist0".to_owned())]);
+    assert!(window.app.edits.ask.is_none());
+}
+
+#[test]
+fn what_is_far_down_on_the_page_of_an_artist_is_not_asked_for() {
+    let mut window = Window::open("artist-low", |_| None);
+    window.size = vec2(640.0, 520.0);
+    window.app.open(mara().1);
+    window.run(Duration::from_millis(600));
+    assert_eq!(window.asked("include_groups=appears_on"), 0);
+    // A step at a time, as each part makes the page longer.
+    for _ in 0..12 {
+        window.scroll(400.0);
+        window.run(Duration::from_millis(100));
+    }
+    assert_eq!(window.asked("include_groups=appears_on"), 1);
+}
+
+#[test]
+fn an_artist_without_songs_or_a_search_still_has_the_rest() {
+    let mut window = Window::open("artist-refused", |r| {
+        r.path.contains("v1/search").then(|| (400, vec![], br#"{"error":{"status":400,"message":"no"}}"#.to_vec()))
+    });
+    let (artist, page) = mara();
+    window.app.open(page);
+    window.until("the albums", |a| loaded(a, &Source::Releases(artist.id.clone(), Release::Albums), 0..3));
+    window.run(Duration::from_millis(300));
+    assert!(window.app.lists[&Source::Artist(artist)].failed.is_some());
+    assert_eq!(window.asked("v1/search"), 1);
 }
 
 #[test]
