@@ -9,7 +9,8 @@ followed. There are no analytics and no crash reports. Pictures, and the names o
 
 If you turn on lyrics, `lrclib.net` gets the name, artist, album and length of each song whose lyrics you open, and sees
 your IP address, but nothing about your account. If you turn on Soloist, that program makes its own connections to
-Spotify. If you tick it in the Windows installer, the installer downloads it from `soloist-builds.spotifycdn.com`.
+Spotify, and shows this computer in Spotify's list of devices and on your network as "Hush" with the computer's name, as in
+"Hush (desk)". If you tick it in the Windows installer, the installer downloads it from `soloist-builds.spotifycdn.com`.
 Spotify publishes no checksum for it, so nothing but the secure connection shows that the file is the right one.
 
 On Windows, Hush tells the system the title, artist and album of what plays, because the media keys need that. Windows

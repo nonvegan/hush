@@ -271,7 +271,7 @@ impl App {
         let device = self.now.device.clone();
         let label = device.as_ref().map_or("Choose a device".to_owned(), |d| format!("Playing on {d}"));
         // Lit only when the music comes from somewhere else.
-        let on = device.as_ref().is_some_and(|d| **d != *crate::soloist::DEVICE);
+        let on = device.as_ref().is_some_and(|d| **d != *crate::soloist::device());
         let icon = if on { Icon::Speaker } else { Icon::Device };
         let id = Id::unique("devices");
         let Some(room) = room else {
@@ -318,7 +318,7 @@ impl App {
                 return;
             };
             for device in devices {
-                let kind = if &*device.name == crate::soloist::DEVICE { "This computer" } else { &device.kind };
+                let kind = if &*device.name == crate::soloist::device() { "This computer" } else { &device.kind };
                 let button = egui::Button::selectable(device.active, &*device.name).shortcut_text(kind);
                 if ui.add(button).clicked() && !device.active {
                     self.engine.send(Cmd::Transfer(device.id.clone()));

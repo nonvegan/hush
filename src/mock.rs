@@ -473,7 +473,7 @@ impl Mock {
             ["me", "player", "devices"] => json!({ "devices": [
                 { "id": "dev1", "name": "Living room", "type": "Speaker", "is_active": true, "volume_percent": 62 },
                 { "id": "dev2", "name": "Phone", "type": "Smartphone", "is_active": false, "volume_percent": 100 },
-                { "id": "dev3", "name": "Hush", "type": "Computer", "is_active": false, "volume_percent": 40 },
+                { "id": "dev3", "name": crate::soloist::device(), "type": "Computer", "is_active": false, "volume_percent": 40 },
                 { "id": "dev4", "name": "TV", "type": "TV", "is_active": false, "is_restricted": true },
             ] }),
             ["me", "player", "queue"] if request.method == "GET" => {

@@ -15,14 +15,42 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 use zeroize::Zeroizing;
 
-/// The name shown in Spotify's device list.
-pub const DEVICE: &str = "Hush";
+/// What this computer is called in Spotify's list of devices. Only the name tells which of them it is,
+/// and Hush can run on several.
+pub fn device() -> &'static str {
+    static NAME: LazyLock<String> = LazyLock::new(|| called(&host()));
+    &NAME
+}
+
+fn host() -> String {
+    // The same in all tests and pictures.
+    if cfg!(any(test, feature = "mock")) {
+        return "desk".into();
+    }
+    #[cfg(unix)]
+    return rustix::system::uname().nodename().to_string_lossy().into_owned();
+    #[cfg(not(unix))]
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
+fn called(host: &str) -> String {
+    // Without the name of the network, as in "desk.local".
+    let host = host.split('.').next().unwrap_or_default().trim();
+    let host: String = host.chars().filter(|c| !c.is_control()).take(40).collect();
+    let system = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "Mac",
+        _ => "Linux",
+    };
+    format!("Hush ({})", if ["", "localhost"].contains(&&*host) { system } else { &host })
+}
+
 pub const DOWNLOAD: &str = "https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates";
 pub const KEY_PAGE: &str = "https://developer.spotify.com/dashboard/soloist";
 
@@ -30,6 +58,8 @@ const PROGRAM: &str = if cfg!(windows) { "soloist.exe" } else { "soloist" };
 /// The folder to suggest for the program. `find` looks there too.
 pub const PLACE: &str = if cfg!(windows) { r"%LOCALAPPDATA%\Programs\Soloist" } else { "~/.local/bin" };
 const CACHE_MB: &str = "1024";
+/// An account that is connected signs in by itself within this time after the start.
+const LOST: Duration = Duration::from_secs(5);
 /// Signing in takes a second or two once an app has chosen this player.
 const PATIENCE: Duration = Duration::from_secs(15);
 /// How every key from Spotify's Soloist page starts. Spotify's documentation doesn't say so, but
@@ -111,6 +141,11 @@ impl Home {
         self.data.join(KEY_SAVED).exists()
     }
 
+    /// Whether an account was connected, as far as is known.
+    fn paired(&self) -> bool {
+        self.data.join(PAIRED).exists()
+    }
+
     /// Whether the saved key looked like one from the Soloist page. The key itself is not read.
     pub fn key_looks_right(&self) -> Option<bool> {
         match fs::read_to_string(self.data.join(KEY_SAVED)).ok()?.as_str() {
@@ -142,13 +177,11 @@ impl Home {
         private_dir(&self.data).map_err(broken)?;
         // It refuses while another one uses the same folder.
         self.evict();
-        if !self.data.join(PAIRED).exists() {
-            // No account is connected yet, so nothing is lost by a clean start. What an earlier key
-            // left behind could spoil the next attempt.
-            let _ = fs::remove_dir_all(&self.data);
-            let _ = fs::remove_dir_all(&self.cache);
-            private_dir(&self.data).map_err(broken)?;
-        }
+        // A key is only asked for while no account is connected, so nothing is lost by a clean start.
+        // What an earlier key left behind could spoil the next attempt.
+        let _ = fs::remove_dir_all(&self.data);
+        let _ = fs::remove_dir_all(&self.cache);
+        private_dir(&self.data).map_err(broken)?;
         let mut command = Command::new(program);
         command.arg("setup-api-key").arg("--data-dir").arg(&self.data).current_dir(&self.data);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -253,7 +286,7 @@ impl Home {
         write_private(&self.data.join(ADDRESS), address.to_string().as_bytes())?;
         let mut command = Command::new(program);
         command
-            .args(["--device-name", DEVICE, "--ws", &format!("{address}:0"), "--cache-size", CACHE_MB])
+            .args(["--device-name", device(), "--ws", &format!("{address}:0"), "--cache-size", CACHE_MB])
             .arg("--data-dir")
             .arg(&self.data)
             .arg("--cache-dir")
@@ -269,7 +302,7 @@ impl Home {
         if let Some(volume) = self.volume() {
             command.args(["--initial-volume", &volume.to_string()]);
         }
-        if !self.data.join(PAIRED).exists() {
+        if !self.paired() {
             command.arg("--verbose");
         }
         quiet(&mut command);
@@ -471,8 +504,10 @@ fn is_time(word: &str) -> bool {
     (8..=15).contains(&word.len()) && word.bytes().enumerate().all(fits)
 }
 
-/// Leaves out ids, public addresses and the names of folders.
+/// Leaves out ids, public addresses, the name of this computer and those of folders.
 fn anonymous(words: &str) -> String {
+    let host = device().trim_start_matches("Hush (").trim_end_matches(')');
+    let words = words.replace(device(), "Hush");
     let hide = |word: &str| {
         let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':');
         let home = match bare.parse::<IpAddr>() {
@@ -481,7 +516,8 @@ fn anonymous(words: &str) -> String {
             Err(_) => word.contains(['/', '\\']) && word.len() > 4,
         };
         let id = |part: &str| part.len() >= 16 && part.chars().any(|c| c.is_ascii_digit());
-        home || word.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(id)
+        let private = |part: &str| id(part) || part.eq_ignore_ascii_case(host);
+        home || word.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(private)
     };
     let mut before = "";
     let words = words.split(' ').map(|word| {
@@ -573,6 +609,7 @@ pub fn run(
     home.evict();
     let mut address = hidden_address();
     let ended = loop {
+        let paired = home.paired();
         let mut child = match home.start(program, address) {
             Ok(child) => child,
             Err(e) => return status(Status::Failed(format!("Could not start Soloist: {}", e.kind()))),
@@ -591,6 +628,8 @@ pub fn run(
         home.tidy();
         match ended {
             Some(ended) => break ended,
+            // This time it says why.
+            None if paired && !home.paired() => {}
             None => address = Ipv4Addr::LOCALHOST,
         }
     };
@@ -635,7 +674,7 @@ impl Mixer {
 #[cfg(windows)]
 fn namer() -> impl FnMut(u32) {
     let icon = std::env::current_exe().unwrap_or_default();
-    let mut label = hush_taskbar::sound::Label::new(DEVICE, &icon.to_string_lossy());
+    let mut label = hush_taskbar::sound::Label::new("Hush", &icon.to_string_lossy());
     move |process| label.give(process)
 }
 
@@ -644,7 +683,8 @@ fn namer() -> impl FnMut(u32) {
     |_| ()
 }
 
-/// Returns nothing if Soloist opens no port within `patience`, or ends without having opened one.
+/// Returns nothing if Soloist has to start again: if it opens no port within `patience`, or ends without
+/// having opened one, or if the account that was connected no longer is.
 #[allow(clippy::too_many_arguments)]
 fn listen(
     home: &Home,
@@ -698,6 +738,7 @@ fn listen(
             std::thread::sleep(Duration::from_millis(30));
         };
         let mut connected = false;
+        let mut lost = home.paired().then(Instant::now);
         loop {
             if stop.load(Ordering::Relaxed) {
                 return Some(Status::Off);
@@ -710,6 +751,12 @@ fn listen(
                 }
                 told = now.clone();
                 status(now);
+            }
+            if pairing.done {
+                lost = None;
+            } else if connected && lost.is_some_and(|since| since.elapsed() > LOST) {
+                let _ = fs::remove_file(home.data.join(PAIRED));
+                return None;
             }
             mixer.work(Instant::now(), &mut name);
             match socket.read() {
@@ -1038,13 +1085,27 @@ mod tests {
     }
 
     #[test]
+    fn each_computer_has_its_own_name() {
+        assert_eq!(device(), "Hush (desk)");
+        for (host, name) in [("DESKTOP-4F5G", "DESKTOP-4F5G"), ("Studio.local", "Studio"), ("a\u{7}b\n", "ab")] {
+            assert_eq!(called(host), format!("Hush ({name})"));
+        }
+        assert_eq!(called(&"x".repeat(300)).len(), 47);
+        // Better than nothing.
+        for host in ["", " ", "localhost", "localhost.localdomain"] {
+            assert!(["Hush (Windows)", "Hush (Mac)", "Hush (Linux)"].contains(&&*called(host)), "{host}");
+        }
+    }
+
+    #[test]
     fn the_notes_say_nothing_about_who_you_are() {
         let notes = Notes::default();
         for line in [
             "23:22:24.246 I [/f:262      ] soloist 2.0.0.37 build 1797530526 (20261217) (g9ed23c064a) (windows/x86_64)",
             r"23:22:24.252 I [/f:24       ] storage_path: C:\Users\someone\AppData\Local\hush\data\soloist",
             "23:22:24.342 I [/f:315      ] Reachability changed from unknown (IP [], roaming false) to ethernet (IP [192.168.0.2, 10.0.0.1, 2001:db8:85a3::7334, 81.2.69.142, fe80::1], roaming false)",
-            "23:22:24.347 I [/f:472      ] ready, device_name=Hush device_id=00000000-1111-2222-3333-444444444444",
+            "23:22:24.347 I [/f:472      ] ready, device_name=Hush (desk) device_id=00000000-1111-2222-3333-444444444444",
+            "23:22:24.350 I [/f:296      ] zeroconf: announced as DESK.local",
             "23:22:25.406 I [/f:480      ] getAuthInfo: success",
             "23:22:25.406 I [/f:296      ] zeroconf: received getInfo",
             "23:22:30.524 I [/f:480      ] getAuthInfo: success",
@@ -1060,6 +1121,7 @@ mod tests {
 23:22:24.246 soloist 2.0.0.37 build 1797530526 (20261217) (g9ed23c064a) …
 23:22:24.342 Reachability changed from unknown (IP [], roaming false) to ethernet (IP [192.168.0.2, 10.0.0.1, … … … roaming false)
 23:22:24.347 ready, device_name=Hush device_id=…
+23:22:24.350 zeroconf: announced as …
 23:22:25.406 getAuthInfo: success (x2)
 23:22:25.406 zeroconf: received getInfo (x2)
 23:22:33.013 Auth code grant failed, error: session_access_denied

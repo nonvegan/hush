@@ -7,7 +7,7 @@ use hush::engine::{Cmd, Engine, Msg, Playing};
 use hush::mock::Mock;
 use hush::net::Net;
 use hush::secret::{Secret, Vault};
-use hush::soloist::Status;
+use hush::soloist::{Status, device};
 use serde_json::{Value, json};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -24,10 +24,14 @@ fn main() {
         _ => {
             plays_through_the_loopback_socket();
             println!("test plays_through_the_loopback_socket ... ok");
+            plays_here_and_not_on_another_computer();
+            println!("test plays_here_and_not_on_another_computer ... ok");
             starts_as_loud_as_it_was();
             println!("test starts_as_loud_as_it_was ... ok");
             says_when_the_key_is_refused();
             println!("test says_when_the_key_is_refused ... ok");
+            starts_over_when_the_connection_is_lost();
+            println!("test starts_over_when_the_connection_is_lost ... ok");
             hides_from_web_pages();
             println!("test hides_from_web_pages ... ok");
             replaces_a_leftover_player();
@@ -92,6 +96,13 @@ fn pretend(args: &[String]) {
         eprintln!("23:22:33.013 E [/f:129    ] Auth code grant failed, error: session_access_denied");
         eprintln!("23:22:33.013 W [/f:572    ] login failed: make sure the API key is valid");
     }
+    // An account was connected with a key that doesn't count any more.
+    let lost = data.join("lost").exists();
+    if lost && args.iter().any(|a| a == "--verbose") {
+        eprintln!("23:22:33.013 E [/f:129    ] Auth code grant failed, error: session_access_denied");
+        eprintln!("23:22:33.013 W [/f:572    ] login failed: make sure the API key is valid");
+    }
+    let out = wrong || lost;
     let clients: Arc<Mutex<Vec<mpsc::Sender<Value>>>> = Arc::default();
     let log = data.join("commands");
     // As documented, it starts at 40 unless told otherwise, and remembers nothing.
@@ -105,7 +116,7 @@ fn pretend(args: &[String]) {
             let mut socket = tungstenite::accept(stream).unwrap();
             let (tx, rx) = mpsc::channel();
             clients.lock().unwrap().push(tx);
-            let hello = json!({ "type": "auth_state", "logged_in": !wrong, "is_active": false, "device_name": "Hush" });
+            let hello = json!({ "type": "auth_state", "logged_in": !out, "is_active": false, "device_name": "Hush" });
             socket.send(Message::text(hello.to_string())).unwrap();
             loop {
                 while let Ok(event) = rx.try_recv() {
@@ -281,6 +292,35 @@ fn plays_through_the_loopback_socket() {
     }
 }
 
+/// Hush can run on several computers, and each of them is in Spotify's list.
+fn plays_here_and_not_on_another_computer() {
+    let mut world = World::new("two");
+    world.mock.script(|r| match r.path.rsplit('/').next()? {
+        "player" => Some((204, vec![], vec![])),
+        "devices" => {
+            let entry = |id, name| json!({ "id": id, "name": name, "type": "Computer", "is_active": false });
+            let list =
+                json!({ "devices": [entry("other", "Hush (sofa)"), entry("old", "Hush"), entry("here", device())] });
+            Some((200, vec![], list.to_string().into_bytes()))
+        }
+        _ => None,
+    });
+    world.engine().save_player_key(Some(std::env::current_exe().unwrap()), Secret::new("right".into()));
+    world.wait(|m| matches!(m, Msg::Player(Status::Ready)).then_some(()));
+    std::thread::sleep(Duration::from_millis(100));
+    let start = Start::Context { uri: "spotify:album:xyz".into(), at: Some(At::Row(3)) };
+    world.engine().send(Cmd::Start { start, album: None, more: None });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let asked = loop {
+        if let Some(r) = world.mock.seen().into_iter().find(|r| r.path.contains("player/play")) {
+            break r.path;
+        }
+        assert!(Instant::now() < deadline, "Spotify wasn't asked to play");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(asked.ends_with("device_id=here"), "{asked}");
+}
+
 /// Every update of Hush starts the player again.
 fn starts_as_loud_as_it_was() {
     let mut world = World::new("loud");
@@ -317,6 +357,26 @@ fn says_when_the_key_is_refused() {
     // The right key is all it takes from here.
     world.engine().save_player_key(Some(me), Secret::new("right".into()));
     world.wait(|m| matches!(m, Msg::Player(Status::Ready)).then_some(()));
+}
+
+/// Without the reason nobody can help, and what the old key left behind must not spoil the new one.
+fn starts_over_when_the_connection_is_lost() {
+    let mut world = World::new("lost");
+    let me = std::env::current_exe().unwrap();
+    let data = world.root.join("data/soloist");
+    std::fs::create_dir_all(&data).unwrap();
+    for (name, words) in [("hush-key-saved", "looks right"), ("hush-paired", ""), ("lost", "")] {
+        std::fs::write(data.join(name), words).unwrap();
+    }
+    world.engine().start_player(Some(me.clone()));
+    world.wait(|m| matches!(m, Msg::Player(Status::NeedsPairing)).then_some(()));
+    let refused = |m| if let Msg::Player(status @ Status::Refused(_)) = m { Some(status) } else { None };
+    let status = world.wait(refused);
+    let report = world.engine().player_report(&status);
+    assert!(report.contains("session_access_denied"), "{report}");
+    world.engine().save_player_key(Some(me), Secret::new("right".into()));
+    world.wait(|m| matches!(m, Msg::Player(Status::Ready)).then_some(()));
+    assert!(!data.join("lost").exists());
 }
 
 /// A page in the browser can try every port of the usual address.

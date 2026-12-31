@@ -1229,7 +1229,7 @@ impl Conductor {
             return Ok(None);
         }
         if self.device_id.is_none() {
-            self.device_id = api.devices()?.into_iter().find(|d| &*d.name == soloist::DEVICE).map(|d| d.id);
+            self.device_id = api.devices()?.into_iter().find(|d| &*d.name == soloist::device()).map(|d| d.id);
         }
         Ok(self.device_id.clone())
     }
@@ -1253,7 +1253,7 @@ impl Conductor {
             Event::Active(active) => {
                 let was = std::mem::replace(&mut self.now.local, active);
                 if active {
-                    self.now.device = Some(soloist::DEVICE.into());
+                    self.now.device = Some(soloist::device().into());
                     self.now.fixed = false;
                     self.polls.clear();
                 } else if was {

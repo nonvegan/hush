@@ -347,7 +347,7 @@ impl App {
         match self.player.clone() {
             Status::Ready => {
                 says(ui, "Ready");
-                dim(ui, "This computer is called “Hush” in Spotify's device list.", p);
+                dim(ui, &format!("This computer is called “{}” in Spotify's device list.", soloist::device()), p);
             }
             Status::Starting => dim(ui, "Starting…", p),
             Status::Saving => dim(ui, "Saving the key…", p),
@@ -356,7 +356,10 @@ impl App {
                 says(ui, "Connect your account");
                 dim(
                     ui,
-                    "Open Spotify on a phone or computer in the same network, play a song, tap the devices button and choose “Hush”. This is needed once.",
+                    &format!(
+                        "Open Spotify on a phone or computer in the same network, play a song, tap the devices button and choose “{}”. This is needed once.",
+                        soloist::device()
+                    ),
                     p,
                 );
                 dim(ui, "Not in the list? A firewall, a VPN or a guest network may be hiding it.", p);
@@ -366,7 +369,10 @@ impl App {
                 says(ui, "Spotify found Hush, but signing in isn't finishing");
                 dim(
                     ui,
-                    "Choose “Hush” from Spotify on your phone instead, in the same Wi-Fi. Spotify's computer app sometimes stays at “Connecting”. If the phone does too, try another key.",
+                    &format!(
+                        "Choose “{}” from Spotify on your phone instead, in the same Wi-Fi. Spotify's computer app sometimes stays at “Connecting”. If the phone does too, try another key.",
+                        soloist::device()
+                    ),
                     p,
                 );
                 self.other_key(ui, acts);
@@ -393,6 +399,11 @@ impl App {
                 dim(
                     ui,
                     "Create one on Spotify's Soloist page and paste it here. It is not your app's Client ID or Client Secret. Hush passes it to Soloist and keeps no copy.",
+                    p,
+                );
+                dim(
+                    ui,
+                    "Making a new key stops Soloist on every computer that uses the old one, so keep it somewhere safe.",
                     p,
                 );
                 self.key_form(ui, acts, p);
@@ -470,7 +481,7 @@ pub(super) fn refusal(code: &str, key_looks_right: Option<bool>) -> (&'static st
         ),
         _ => (
             "Spotify refused to sign Soloist in.",
-            "The key must start with spak_ and belong to the same Premium account that your phone uses. Making a new key on the page replaces the old one. If the key is right, click “Try again”, then choose “Hush” in Spotify again.",
+            "The key must start with spak_ and belong to the same Premium account that your phone uses. Making a new key on the page replaces the old one. If the key is right, click “Try again”, then choose Hush in Spotify again.",
         ),
     }
 }

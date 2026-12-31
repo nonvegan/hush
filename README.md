@@ -86,9 +86,11 @@ Without this, Hush controls Spotify on your other devices. With it, this compute
    [download it](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates) and unpack it into
    `%LOCALAPPDATA%\Programs\Soloist`, on Mac and Linux into `~/.local/bin`. Hush opens that folder for you in Settings →
    Playback.
-2. Create a Soloist API key on the [dashboard](https://developer.spotify.com/dashboard/soloist).
+2. Create a Soloist API key on the [dashboard](https://developer.spotify.com/dashboard/soloist). Keep it somewhere safe:
+   making a new one stops Soloist on every computer that uses the old one.
 3. In Settings → Playback, turn on **Play on this computer** and paste the key.
-4. Once only: in a Spotify app on the same network, open the device list and choose **Hush**.
+4. Once only: in a Spotify app on the same network, open the device list and choose **Hush** with the name of
+   this computer, as in "Hush (desk)".
 
 It doesn't connect? See [Help](docs/help.md).
 
