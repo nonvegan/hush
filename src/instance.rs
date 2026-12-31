@@ -73,7 +73,12 @@ impl Instance {
     pub fn serve(self, tell: impl Fn(Ask) + Send + 'static) {
         std::thread::spawn(move || {
             let _held = self.lock;
-            for stream in self.listener.incoming().flatten() {
+            for stream in self.listener.incoming() {
+                let Ok(stream) = stream else {
+                    // It can go on failing, for example while too many files are open.
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                };
                 if let Some(ask) = hear(stream, &self.password) {
                     tell(ask);
                 }
@@ -82,13 +87,27 @@ impl Instance {
     }
 }
 
+/// Takes the same time wherever they differ, so that nobody can guess the password bit by bit.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |all, (x, y)| all | (x ^ y)) == 0
+}
+
 fn hear(mut stream: TcpStream, password: &str) -> Option<Ask> {
-    stream.set_read_timeout(Some(PATIENCE)).ok()?;
     stream.set_write_timeout(Some(PATIENCE)).ok()?;
     // Both words have the same length, so exactly this much has to come.
     let mut said = vec![0; password.len() + 1 + Ask::Open.word().len()];
-    stream.read_exact(&mut said).ok()?;
-    let ask = Ask::ALL.into_iter().find(|a| said == format!("{password} {}", a.word()).as_bytes())?;
+    let mut read = 0;
+    // For all of it. Otherwise a program could keep others waiting, one letter at a time.
+    let end = Instant::now() + PATIENCE;
+    while read < said.len() {
+        // Without any time left this fails.
+        stream.set_read_timeout(Some(end.saturating_duration_since(Instant::now()))).ok()?;
+        match stream.read(&mut said[read..]).ok()? {
+            0 => return None,
+            n => read += n,
+        }
+    }
+    let ask = Ask::ALL.into_iter().find(|a| same(&said, format!("{password} {}", a.word()).as_bytes()))?;
     let _ = stream.write_all(b"ok");
     Some(ask)
 }
@@ -161,5 +180,30 @@ mod tests {
         assert!(!quit(&dir, Duration::from_millis(100)), "it still runs");
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Ask::Quit));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_slow_stranger_keeps_nobody_waiting() {
+        let dir = std::env::temp_dir().join(format!("hush-instance-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let Claim::First(Some(first)) = claim(&dir) else { panic!("nobody else is there") };
+        let mut stranger = TcpStream::connect(first.listener.local_addr().unwrap()).unwrap();
+        first.serve(|_| {});
+        std::thread::spawn(move || {
+            while stranger.write_all(b"0").is_ok() {
+                std::thread::sleep(PATIENCE / 5);
+            }
+        });
+        let heard = ask(&dir, Ask::Open);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(heard);
+    }
+
+    #[test]
+    fn the_password_is_compared_as_a_whole() {
+        assert!(same(b"secret open", b"secret open"));
+        for wrong in ["", "secret", "Secret open", "secret opeN", "secret open "] {
+            assert!(!same(wrong.as_bytes(), b"secret open"), "{wrong}");
+        }
     }
 }

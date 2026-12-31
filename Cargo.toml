@@ -21,6 +21,8 @@ getrandom = "0.4.4"
 image-webp = "0.2.5"
 jpeg-encoder = { version = "0.7.1", optional = true }
 keyring = "4.2.0"
+# Tells the Credential Manager of Windows to keep things on this computer.
+keyring-core = "1.1"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -28,7 +30,8 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 winit = { version = "0.30", default-features = false }
 ureq = { version = "~3.6", default-features = false, features = ["rustls", "gzip"] }
 zeroize = "1.9.2"
-zune-jpeg = "0.5.17"
+# Reads what comes from the internet. Without its faster code for x86 and ARM it has no unsafe blocks.
+zune-jpeg = { version = "0.5.17", default-features = false, features = ["std"] }
 
 # The media keys, the icon next to the clock, the buttons on the taskbar, and starting together with Windows.
 [target.'cfg(windows)'.dependencies]

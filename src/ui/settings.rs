@@ -207,7 +207,9 @@ impl App {
             fact(ui, "GitHub", "Says whether a newer Hush is out.", updates, p);
             fact(ui, "Analytics and crash reports", "", "None", p);
         });
-        let keychain = self.place == Some(Place::Keychain);
+        let place = self.engine.place();
+        // The keychain may have stopped working since, but then the lists are still there.
+        let keychain = [self.place, place].contains(&Some(Place::Keychain));
         card(ui, "What stays on this computer", p, |ui| {
             if keychain || cfg!(feature = "mock") {
                 let words = "For a faster start, also of what you played last. Encrypted, up to 100 MB, and deleted when you turn this off or sign out.";
@@ -217,12 +219,8 @@ impl App {
                     self.engine.keep(!self.config.no_cache);
                 }
             }
-            if keychain {
-                fact(ui, "Your session", "", "In the system keychain", p);
-            } else {
-                let words = "No system keychain was found.";
-                fact(ui, "Your session", words, "In a file only your user can read", p);
-            }
+            let (words, answer) = whereabouts(place);
+            fact(ui, "Your session", words, answer, p);
             if self.config.local_playback {
                 let words = "Its own session, and up to 1 GB of encrypted songs. Signing out deletes both.";
                 fact(ui, "Soloist", words, "In Hush's folder", p);
@@ -445,12 +443,24 @@ impl App {
     }
 }
 
+/// Where the session is, with an explanation if that isn't the usual place.
+pub(super) fn whereabouts(place: Option<Place>) -> (&'static str, &'static str) {
+    match place {
+        Some(Place::Keychain) => ("", "In the system keychain"),
+        Some(Place::PrivateFile) => ("The system keychain can't be used.", "In a file only your user can read"),
+        None => (
+            "It could not be saved. Hush tries again. Until then, the next start has to ask you to sign in.",
+            "Not stored",
+        ),
+    }
+}
+
 /// Why connecting an account failed, and what to do about it.
 pub(super) fn refusal(code: &str, key_looks_right: Option<bool>) -> (&'static str, &'static str) {
     if ["transport", "timeout", "network", "connection", "dns"].iter().any(|part| code.contains(part)) {
         return (
             "Soloist couldn't reach Spotify to sign in.",
-            "The key isn't the problem. A VPN, a proxy, an antivirus program or an ad blocker may be stopping Soloist. Turn it off for a moment, click “Try again”, then choose “Hush” in Spotify again.",
+            "The key isn't the problem. A VPN, a proxy, an antivirus program or an ad blocker may be stopping Soloist. Turn it off for a moment, click “Try again”, then choose Hush in Spotify again.",
         );
     }
     match key_looks_right {

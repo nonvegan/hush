@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 /// What the app may do. No email, and nothing about who follows the user.
@@ -29,6 +29,9 @@ pub const FOLLOW: [&str; 2] = ["user-follow-read", "user-follow-modify"];
 pub const REDIRECT: &str = "http://127.0.0.1:8989/callback";
 
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
+
+/// How long to wait before a token that couldn't be stored is stored again.
+const AGAIN: Duration = Duration::from_secs(60);
 
 pub(crate) fn random() -> String {
     let mut bytes = [0u8; 48];
@@ -218,9 +221,35 @@ fn request(net: &Net, form: &[(&str, &str)]) -> Result<Tokens, Error> {
 struct Access {
     token: Option<Secret>,
     until: Instant,
-    refresh: Secret,
     /// Nothing until Spotify says it.
     allowed: Option<String>,
+}
+
+/// The token that outlives the program.
+struct Kept {
+    refresh: Secret,
+    turn: Turn,
+    /// When to try again, if it couldn't be stored.
+    again: Option<Instant>,
+}
+
+/// Whose tokens the vault holds.
+#[derive(PartialEq, Eq)]
+enum Turn {
+    /// Maybe still those of the session before.
+    Coming,
+    Ours,
+    /// Those of a later session, or none.
+    Over,
+}
+
+/// What becomes of a session that was just stored.
+pub enum Verdict {
+    Begins,
+    /// The one before goes on.
+    Returns,
+    /// Neither: the user signed out.
+    Nobody,
 }
 
 /// A signed-in user. Hands out access tokens and renews them when needed.
@@ -229,35 +258,77 @@ pub struct Session {
     client_id: String,
     vault: Vault,
     access: Mutex<Access>,
-    /// Set on sign-out. Guards the vault, so that a renewal still under way can't put a
-    /// token back after it was erased.
-    gone: Mutex<bool>,
+    /// Guards the vault, so that a renewal still under way can't put a token back after it was
+    /// erased. The keychain can keep it locked for long.
+    kept: Mutex<Kept>,
+    /// Where the token is now. Nothing if it couldn't be stored. Never locked for long.
+    place: Mutex<Option<Place>>,
     /// No further renewal begins.
     closing: AtomicBool,
 }
 
 impl Session {
-    pub fn start(net: Net, client_id: &str, vault: Vault, tokens: Tokens) -> io::Result<(Self, Place)> {
+    /// Works at once, but stores nothing before `begin`.
+    pub fn start(net: Net, client_id: &str, vault: Vault, tokens: Tokens) -> io::Result<Self> {
         let refresh = tokens.refresh_token.ok_or(io::ErrorKind::InvalidData)?;
-        let place = vault.save(&refresh)?;
-        let access = Access {
-            token: Some(tokens.access_token),
-            until: expiry(tokens.expires_in),
-            refresh,
-            allowed: tokens.scope,
-        };
-        Ok((Self::with(net, client_id, vault, access), place))
+        let access =
+            Access { token: Some(tokens.access_token), until: expiry(tokens.expires_in), allowed: tokens.scope };
+        let kept = Kept { refresh, turn: Turn::Coming, again: None };
+        Ok(Self::with(net, client_id, vault, access, kept, None))
     }
 
     pub fn resume(net: Net, client_id: &str, vault: Vault) -> Option<(Self, Place)> {
         let (refresh, place) = vault.load()?;
-        let access = Access { token: None, until: Instant::now(), refresh, allowed: None };
-        Some((Self::with(net, client_id, vault, access), place))
+        let access = Access { token: None, until: Instant::now(), allowed: None };
+        let kept = Kept { refresh, turn: Turn::Ours, again: None };
+        Some((Self::with(net, client_id, vault, access, kept, Some(place)), place))
     }
 
-    fn with(net: Net, client_id: &str, vault: Vault, access: Access) -> Self {
-        let (access, client_id) = (Mutex::new(access), client_id.to_owned());
-        Self { net, client_id, vault, access, gone: Mutex::new(false), closing: AtomicBool::new(false) }
+    fn with(net: Net, client_id: &str, vault: Vault, access: Access, kept: Kept, place: Option<Place>) -> Self {
+        let (access, kept, place) = (Mutex::new(access), Mutex::new(kept), Mutex::new(place));
+        let (client_id, closing) = (client_id.to_owned(), AtomicBool::new(false));
+        Self { net, client_id, vault, access, kept, place, closing }
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn store(&self, kept: &mut Kept) -> io::Result<Place> {
+        let done = self.vault.save(&kept.refresh);
+        kept.again = done.is_err().then(|| Instant::now() + AGAIN);
+        *self.place.lock().unwrap_or_else(|e| e.into_inner()) = done.as_ref().ok().copied();
+        done
+    }
+
+    /// Where the token is. Nothing if it couldn't be stored, so that the next start won't find it.
+    pub fn place(&self) -> Option<Place> {
+        *self.place.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Stores this session where the one before was, and has `enter` decide whether it begins. If it
+    /// doesn't, or can't be stored, the one before goes on as if nothing had happened. It stores
+    /// nothing in the meantime.
+    pub fn begin(&self, before: Option<&Self>, enter: impl FnOnce(Place) -> Verdict) -> io::Result<Verdict> {
+        let mut before = before.map(|session| (session, session.kept()));
+        let stored = {
+            let mut kept = self.kept();
+            kept.turn = Turn::Ours;
+            self.store(&mut kept)
+        };
+        let verdict = stored.map(enter);
+        if !matches!(verdict, Ok(Verdict::Begins)) {
+            self.kept().turn = Turn::Over;
+        }
+        match (&verdict, &mut before) {
+            (Ok(Verdict::Returns) | Err(_), Some((session, kept))) => drop(session.store(kept)),
+            (Ok(_), Some((_, kept))) => kept.turn = Turn::Over,
+            _ => {}
+        }
+        if matches!(verdict, Ok(Verdict::Nobody)) {
+            self.vault.clear();
+        }
+        verdict
     }
 
     /// `rejected` is a token Spotify just refused, so it must not be handed out again.
@@ -269,26 +340,32 @@ impl Session {
             && Instant::now() < access.until
             && rejected != Some(token)
         {
+            self.catch_up();
             return Ok(token.clone());
         }
         if self.closing.load(Ordering::Relaxed) {
             return Err(Error::Offline);
         }
-        let tokens = request(
-            &self.net,
-            &[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", access.refresh.expose()),
-                ("client_id", &self.client_id),
-            ],
-        )?;
-        if let Some(new) = tokens.refresh_token {
-            let gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
-            if *gone {
+        let refresh = {
+            let kept = self.kept();
+            if kept.turn == Turn::Over {
                 return Err(Error::SignedOut);
             }
-            let _ = self.vault.save(&new);
-            access.refresh = new;
+            kept.refresh.clone()
+        };
+        let tokens = request(
+            &self.net,
+            &[("grant_type", "refresh_token"), ("refresh_token", refresh.expose()), ("client_id", &self.client_id)],
+        )?;
+        if let Some(new) = tokens.refresh_token {
+            let mut kept = self.kept();
+            kept.refresh = new;
+            match kept.turn {
+                Turn::Coming => {}
+                // If that fails, `place` tells, and it is tried again.
+                Turn::Ours => drop(self.store(&mut kept)),
+                Turn::Over => return Err(Error::SignedOut),
+            }
         }
         access.allowed = tokens.scope.or(access.allowed.take());
         access.until = expiry(tokens.expires_in);
@@ -302,9 +379,23 @@ impl Session {
         access.allowed.as_ref().is_some_and(|all| !all.is_empty() && all.split(' ').all(|one| one != scope))
     }
 
-    /// Another session takes over. The place where tokens are kept belongs to that one now.
-    pub fn retire(&self) {
-        *self.gone.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    /// Tries again to store what couldn't be stored, but not at every request: a keychain may ask
+    /// the user each time.
+    fn catch_up(&self) {
+        if let Ok(mut kept) = self.kept.try_lock()
+            && kept.turn == Turn::Ours
+            && kept.again.is_some_and(|at| Instant::now() >= at)
+        {
+            let _ = self.store(&mut kept);
+        }
+    }
+
+    /// The last chance to store it. Can be slow, because it may ask the keychain.
+    pub fn settle(&self) {
+        let mut kept = self.kept();
+        if kept.turn == Turn::Ours && kept.again.is_some() {
+            let _ = self.store(&mut kept);
+        }
     }
 
     /// Before the program ends: Spotify replaces the refresh token with each renewal, and one
@@ -317,10 +408,11 @@ impl Session {
         }
     }
 
-    pub fn forget(&self) {
-        let mut gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
-        *gone = true;
-        self.vault.clear();
+    /// False if something may be left.
+    pub fn forget(&self) -> bool {
+        let mut kept = self.kept();
+        kept.turn = Turn::Over;
+        self.vault.clear()
     }
 }
 
@@ -342,6 +434,30 @@ mod tests {
         // The worked example in RFC 7636, appendix B.
         let digest = Sha256::digest(b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
         assert_eq!(base64url(&digest), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    }
+
+    #[test]
+    fn a_token_that_could_not_be_stored_is_stored_later() {
+        let dir = std::env::temp_dir().join(format!("hush-again-later-{}", std::process::id()));
+        let _ = std::fs::remove_file(&dir);
+        let vault = Vault::file_only(dir.clone());
+        vault.save(&Secret::new("refresh-1".into())).unwrap();
+        let mock = crate::mock::Mock::start(vec![], Duration::ZERO);
+        let (session, _) = Session::resume(Net::mock(mock.port), "id", vault.clone()).unwrap();
+        // Nothing can be written there for a while.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        session.token(None).unwrap();
+        assert_eq!(session.place(), None);
+        std::fs::remove_file(&dir).unwrap();
+        // Not at once.
+        session.token(None).unwrap();
+        assert!(vault.load().is_none());
+        session.kept().again = Some(Instant::now());
+        session.token(None).unwrap();
+        assert_eq!(session.place(), Some(Place::PrivateFile));
+        assert_eq!(vault.load().unwrap().0.expose(), "refresh-2");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

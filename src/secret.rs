@@ -46,20 +46,42 @@ pub enum Place {
 
 /// The keychain of the system.
 mod keychain {
+    use keyring_core::{Entry, Error, Result};
+    use std::collections::HashMap;
+
     const SERVICE: &str = "hush";
 
+    fn entry(name: &str) -> Result<Entry> {
+        // Finds the store of this system, the first time. Without one there is no entry either.
+        let _ = keyring::Entry::store_status();
+        if cfg!(windows) {
+            // Otherwise a company's network may copy it to other computers.
+            return Entry::new_with_modifiers(SERVICE, name, &HashMap::from([("persistence", "Local")]));
+        }
+        Entry::new(SERVICE, name)
+    }
+
     pub fn get(name: &str) -> Option<String> {
-        keyring::Entry::new(SERVICE, name).ok()?.get_password().ok()
+        entry(name).ok()?.get_password().ok()
     }
 
     /// False if it couldn't be kept.
     pub fn set(name: &str, value: &str) -> bool {
-        keyring::Entry::new(SERVICE, name).is_ok_and(|entry| entry.set_password(value).is_ok())
+        entry(name).is_ok_and(|entry| entry.set_password(value).is_ok())
     }
 
-    pub fn remove(name: &str) {
-        if let Ok(entry) = keyring::Entry::new(SERVICE, name) {
-            let _ = entry.delete_credential();
+    pub fn remove(name: &str) -> Result<()> {
+        entry(name)?.delete_credential()
+    }
+
+    /// Whether nothing is left after this answer to `remove`. `in_file` says that it was kept in the
+    /// file, as it is without a keychain.
+    pub fn gone(answer: &Result<()>, in_file: bool) -> bool {
+        match answer {
+            Ok(()) | Err(Error::NoEntry) => true,
+            Err(Error::NoDefaultStore) => in_file,
+            // Locked, or the user said no.
+            Err(_) => false,
         }
     }
 }
@@ -116,6 +138,10 @@ impl Vault {
             return None;
         }
         if let Some(key) = keychain::get(CACHE) {
+            if cfg!(windows) {
+                // One from an older version may still be copied to other computers.
+                keychain::set(CACHE, &key);
+            }
             return Some((Secret::new(key), false));
         }
         let key = Secret::new(random());
@@ -126,7 +152,7 @@ impl Vault {
         #[cfg(any(test, feature = "mock"))]
         let _ = fs::remove_file(self.dir.join(CACHE));
         if self.keychain {
-            keychain::remove(CACHE);
+            let _ = keychain::remove(CACHE);
         }
     }
 
@@ -143,20 +169,29 @@ impl Vault {
 
     pub fn save(&self, secret: &Secret) -> io::Result<Place> {
         if self.keychain && keychain::set(ACCOUNT, secret.expose()) {
-            // Never leave a second copy behind once the keychain works.
-            let _ = fs::remove_file(self.dir.join(FILE));
-            return Ok(Place::Keychain);
+            // Never leave a second copy behind once the keychain works. The next start would take it for
+            // the newer one.
+            if removed(&self.dir.join(FILE)) {
+                return Ok(Place::Keychain);
+            }
         }
         write_private(&self.dir.join(FILE), secret.expose().as_bytes())?;
         Ok(Place::PrivateFile)
     }
 
-    pub fn clear(&self) {
-        if self.keychain {
-            keychain::remove(ACCOUNT);
-        }
-        let _ = fs::remove_file(self.dir.join(FILE));
+    /// False if something may be left.
+    pub fn clear(&self) -> bool {
+        let file = self.dir.join(FILE);
+        let in_file = file.exists();
+        let gone = !self.keychain || keychain::gone(&keychain::remove(ACCOUNT), in_file);
+        // The second one is there if writing the first was cut short.
+        [&file, &file.with_extension("new")].map(|file| removed(file)) == [true; 2] && gone
     }
+}
+
+/// Whether the file is gone, also if it never was there.
+fn removed(file: &Path) -> bool {
+    fs::remove_file(file).is_ok() || matches!(file.try_exists(), Ok(false))
 }
 
 /// Creates a directory that only this user can enter.
@@ -199,6 +234,21 @@ mod tests {
     fn debug_output_never_shows_the_value() {
         let secret = Secret::new("AQAtoken".into());
         assert!(!format!("{secret:?} {:?}", Some(&secret)).contains("AQA"));
+    }
+
+    #[test]
+    fn only_a_keychain_that_answers_has_deleted_something() {
+        use keyring_core::Error;
+        for in_file in [true, false] {
+            assert!(keychain::gone(&Ok(()), in_file));
+            assert!(keychain::gone(&Err(Error::NoEntry), in_file));
+            assert!(!keychain::gone(&Err(Error::NoStorageAccess("locked".into())), in_file));
+            assert!(!keychain::gone(&Err(Error::PlatformFailure("no answer".into())), in_file));
+            assert!(!keychain::gone(&Err(Error::Ambiguous(vec![])), in_file));
+        }
+        // Without any keychain it can only have been in the file.
+        assert!(keychain::gone(&Err(Error::NoDefaultStore), true));
+        assert!(!keychain::gone(&Err(Error::NoDefaultStore), false));
     }
 
     #[test]

@@ -3,6 +3,14 @@
 /// Starts Hush as an icon, without its window.
 pub const BACKGROUND: &str = "--background";
 
+/// Whether an app will still be the same one at the next login. Another disk image can take the place
+/// of the one it is on, and macOS runs a downloaded app that nobody moved from a place that changes.
+#[cfg(any(test, target_os = "macos"))]
+fn stays(app: &std::path::Path) -> bool {
+    let passing = |part: &std::ffi::OsStr| ["Volumes", "AppTranslocation"].iter().any(|p| part.eq_ignore_ascii_case(p));
+    !app.iter().any(passing)
+}
+
 #[cfg(windows)]
 mod list {
     use windows_registry::CURRENT_USER;
@@ -53,9 +61,10 @@ mod list {
         if !on {
             return fs::remove_file(path).ok();
         }
-        let exe = std::env::current_exe().ok()?;
+        // Where it really is, also if it was opened through a link.
+        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
         let app = exe.ancestors().nth(3)?;
-        if app.extension()? != "app" {
+        if app.extension()? != "app" || !super::stays(app) {
             return None;
         }
         install(&path, app)
@@ -87,8 +96,15 @@ mod list {
         fs::create_dir_all(path.parent()?).ok()?;
         let temp = path.with_extension(format!("{}.new", std::process::id()));
         use std::io::Write;
-        fs::File::create_new(&temp).ok()?.write_all(plist.as_bytes()).ok()?;
-        fs::rename(temp, path).ok()
+        // An attempt that failed may have left one.
+        let _ = fs::remove_file(&temp);
+        let done = fs::File::create_new(&temp)
+            .and_then(|mut file| file.write_all(plist.as_bytes()))
+            .and_then(|()| fs::rename(&temp, path));
+        if done.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        done.ok()
     }
 
     #[test]
@@ -96,6 +112,8 @@ mod list {
         let dir = std::env::temp_dir().join(format!("hush-login-{}", std::process::id()));
         let path = dir.join("login.plist");
         let app = Path::new("/Applications/Music & Audio/Hush.app");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(path.with_extension(format!("{}.new", std::process::id())), "left behind").unwrap();
         install(&path, app).unwrap();
         let output = std::process::Command::new("/usr/bin/plutil")
             .args(["-extract", "ProgramArguments", "json", "-o", "-"])
@@ -128,4 +146,26 @@ pub fn on() -> bool {
 /// False if that didn't work.
 pub fn turn(on: bool) -> bool {
     list::turn(on).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stays;
+    use std::path::Path;
+
+    #[test]
+    fn only_an_app_that_stays_starts_at_login() {
+        for app in ["/Applications/Hush.app", "/Applications/Music & Audio/Hush.app", "/Users/a/Applications/Hush.app"]
+        {
+            assert!(stays(Path::new(app)), "{app}");
+        }
+        for app in [
+            "/Volumes/Hush/Hush.app",
+            "/volumes/Hush/Hush.app",
+            "/System/Volumes/Data/Volumes/Hush/Hush.app",
+            "/private/var/folders/x/T/AppTranslocation/0F0F/d/Hush.app",
+        ] {
+            assert!(!stays(Path::new(app)), "{app}");
+        }
+    }
 }

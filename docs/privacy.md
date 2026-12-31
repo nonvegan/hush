@@ -18,9 +18,9 @@ shows them next to its volume control and can show them on the lock screen, and 
 Hush looks for a newer version only when you click "Check for updates", or if you turn on "Look for updates" in the
 settings: then it asks `github.com` after the start and once a day. GitHub sees your IP address and that it is Hush that
 asks, but nothing about you or your music. On Windows, "Update" downloads the installer from GitHub
-(`*.githubusercontent.com`) and compares it with the checksum in the same release before running it. That shows that the
-download is complete and is the released file. The files aren't signed, so you trust this project's GitHub account, just
-as when you download Hush yourself.
+(`release-assets.githubusercontent.com` or `objects.githubusercontent.com`) and compares it with the checksum in the same
+release before running it. That shows that the download is complete and is the released file. The files aren't signed, so
+you trust this project's GitHub account, just as when you download Hush yourself.
 
 ## What it can do with your account
 
@@ -37,7 +37,7 @@ sends you to Spotify for that permission, and everything else works without it.
 | --- | --- |
 | Session (a refresh token) | The system keychain. Without one: `~/.config/hush/session`, readable only by you, not encrypted |
 | Lists you opened, what you played (the last 1,000 songs) and from where (the last 50 places) and covers you saw, encrypted, up to 100 MB, for at most 30 days | `~/.cache/hush/library`, with the key in the system keychain. Without a keychain nothing is kept |
-| Settings: Client ID, appearance, what is turned on, and the names and covers of what you pinned | `~/.config/hush/settings.json` |
+| Settings: Client ID, appearance, what is turned on, the names and covers of what you pinned, and a fingerprint of your account (a SHA-256 of its id) | `~/.config/hush/settings.json` |
 | Soloist's own key, session, last volume and encrypted songs, up to 1 GB, if turned on | `~/.local/share/hush/soloist`, `~/.cache/hush/soloist` |
 
 On Windows the keychain is the Credential Manager, the settings are in `%APPDATA%\hush`, and Soloist's files are in
@@ -46,6 +46,13 @@ On Windows the keychain is the Credential Manager, the settings are in `%APPDATA
 If you turn on the bars that move with the music, Hush on Windows listens to what Soloist plays while the large cover is
 shown and this computer plays. If Windows can't give it that alone, it listens to everything the computer plays, but never
 to a microphone. It keeps the last moment of it in memory to draw the bars, and never saves it or sends it anywhere.
+
+The fingerprint is there so that Hush notices when somebody else signs in. Then what you pinned, the encrypted store and
+Soloist's folders are deleted first, as they are when Spotify doesn't say who it is. The fingerprint doesn't contain your
+name or id, but who knows your id can check whether it is yours. It goes when you sign out.
+
+If the keychain stops working while Hush runs, the session goes to the file instead. Settings always shows where it is, or
+that it could not be stored.
 
 Hush never writes down what you search for or the lyrics you open. What you played is only in the encrypted store,
 except for what you pin to the top of the home page, which is in the settings until you unpin it or sign out.

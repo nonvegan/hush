@@ -1196,6 +1196,82 @@ fn the_next_account_never_sees_lists_of_the_last_one() {
     assert_eq!(&*shelf.name, "list of B");
 }
 
+#[test]
+fn what_is_pinned_stays_with_the_account() {
+    let who = std::sync::Arc::new(std::sync::Mutex::new("you"));
+    let said = who.clone();
+    let mut window = Window::open("pins-of", move |r| {
+        r.path.ends_with("v1/me").then(|| ok(json!({ "id": *said.lock().unwrap() }))).flatten()
+    });
+    let mark = |id: &str| Some(crate::config::fingerprint(id));
+    window.until("the playlists", |a| loaded(a, &Source::Playlists, 0..5) && a.edits.account.is_some());
+    assert_eq!(window.app.paths.load().owner, mark("you"));
+    let shelf = window.app.library_shelf("playlist0").unwrap();
+    window.app.pin(shelf);
+    window.app.query = "of the first one".into();
+    let ctx = window.ctx.clone();
+    let again = |window: &mut Window| {
+        window.app.run(&ctx, vec![Act::Allow(true)]);
+        window.until("the browser", |a| a.allowing.is_some());
+        allow_in_browser(&window.app.allowing.clone().unwrap());
+        window.until("the sign-in", |a| a.allowing.is_none() && a.edits.account.is_some());
+    };
+    again(&mut window);
+    assert_eq!((window.app.config.pinned.len(), window.app.query.as_str()), (1, "of the first one"));
+
+    *who.lock().unwrap() = "somebody";
+    again(&mut window);
+    assert!(window.app.config.pinned.is_empty() && window.app.query.is_empty());
+    let stored = window.app.paths.load();
+    assert!(stored.pinned.is_empty() && stored.owner == mark("somebody"));
+
+    // Spotify doesn't say who it is, so it could be anybody.
+    window.app.pin(crate::model::Shelf::missing());
+    *who.lock().unwrap() = "";
+    window.app.run(&window.ctx.clone(), vec![Act::Allow(true)]);
+    window.until("the browser", |a| a.allowing.is_some());
+    allow_in_browser(&window.app.allowing.clone().unwrap());
+    window.until("the sign-in", |a| a.allowing.is_none());
+    let stored = window.app.paths.load();
+    assert!(window.app.config.pinned.is_empty() && stored.owner.is_none());
+    *who.lock().unwrap() = "you";
+    again(&mut window);
+
+    window.app.sign_out();
+    assert_eq!(window.app.paths.load().owner, None);
+}
+
+/// If Hush ended after the token was stored, but before the settings were.
+#[test]
+fn an_unexpected_account_does_not_keep_the_pins() {
+    let mut window = Window::open("pins-late", |_| None);
+    window.app.config.owner = Some(crate::config::fingerprint("somebody"));
+    window.app.config.pinned = vec![crate::model::Shelf::missing()];
+    let player = window.root.join("data/soloist");
+    std::fs::create_dir_all(&player).unwrap();
+    window.until("the account", |a| a.edits.account.is_some());
+    assert!(window.app.paths.load().pinned.is_empty());
+    assert_eq!(window.app.paths.load().owner, Some(crate::config::fingerprint("you")));
+    window.until("the player is unpaired", |_| !player.exists());
+}
+
+#[test]
+fn a_key_that_was_only_typed_goes_with_the_account() {
+    let mut window = Window::open("typed-key", |_| None);
+    window.app.key.push_str("spak_secret");
+    window.app.sign_out();
+    assert!(window.app.key.is_empty());
+}
+
+#[test]
+fn the_settings_say_where_the_session_is() {
+    use crate::secret::Place;
+    let answer = |place| super::settings::whereabouts(place).1;
+    assert_eq!(answer(Some(Place::Keychain)), "In the system keychain");
+    assert_eq!(answer(Some(Place::PrivateFile)), "In a file only your user can read");
+    assert_eq!(answer(None), "Not stored");
+}
+
 /// Answers with as many liked songs. The first can be one that Spotify doesn't play.
 fn liked(count: usize, first: bool) -> impl FnMut(&Request) -> Answer + Send + 'static {
     move |r| {

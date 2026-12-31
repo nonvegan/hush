@@ -1,9 +1,10 @@
 //! Settings on disk. Holds no secrets and nothing about what was played, except the places the
-//! user pinned.
+//! user pinned. Of the account it only has a fingerprint.
 
 use crate::model::Shelf;
 use crate::secret::write_private;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,14 @@ pub struct Config {
     pub no_cache: bool,
     /// What the user keeps at the top of the home page, in this order.
     pub pinned: Vec<Shelf>,
+    /// The fingerprint of the account that all this belongs to, once it is known.
+    pub owner: Option<String>,
+}
+
+/// Tells one account from another without naming it.
+pub fn fingerprint(account: &str) -> String {
+    let digest = Sha256::new().chain_update("hush account ").chain_update(account).finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Clone, Debug)]
@@ -94,7 +103,8 @@ impl Paths {
         let read = fs::read(self.file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
         let mut config: Config = read.unwrap_or_default();
         // Their ids end up inside request paths.
-        config.pinned.retain(|shelf| crate::model::id(Some(shelf.id.to_string())).is_some());
+        let good = |id: &str| crate::model::id(Some(id.to_owned())).is_some();
+        config.pinned.retain(|shelf| good(&shelf.id) && shelf.by.iter().all(|by| good(&by.id)));
         config
     }
 

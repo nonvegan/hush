@@ -70,6 +70,7 @@ fn name(url: &str) -> String {
             ("https://lrclib.net/", "lyrics"),
             ("https://github.com/", "update"),
             ("https://release-assets.githubusercontent.com/", "update"),
+            ("https://objects.githubusercontent.com/", "update"),
         ];
         return kinds.iter().find(|(start, _)| url.starts_with(start)).map_or("cover art", |(_, kind)| kind).into();
     };
@@ -91,6 +92,8 @@ mod tests {
             ("https://i.scdn.co/image/ab67616d0000b273", "cover art"),
             ("https://open.spotify.com/oembed?url=spotify%3Aplaylist%3Aabc", "playlist name"),
             ("https://lrclib.net/api/get?track_name=secret", "lyrics"),
+            ("https://release-assets.githubusercontent.com/a/b?sig=secret", "update"),
+            ("https://objects.githubusercontent.com/a/b?sig=secret", "update"),
         ] {
             assert_eq!(name(url), expected);
         }

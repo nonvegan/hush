@@ -4,11 +4,13 @@
 //! This uses GitHub's normal pages and not its API, which answers only 60 questions an hour for one
 //! internet address, and many people can share an address.
 
+use crate::auth::random;
 use crate::net::{Error, Net};
 use crate::secret::private_dir;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -172,16 +174,27 @@ impl Updater {
         if hex(&Sha256::digest(&bytes)) != right {
             return Err("The download doesn't match its checksum, so it was not installed.".into());
         }
-        // A new folder, because Windows also loads libraries that lie next to a program.
-        self.clean();
-        let kept = private_dir(&self.folder).and_then(|()| {
-            let path = self.folder.join(&name);
-            fs::write(&path, &bytes).map(|()| path)
-        });
-        kept.map_err(|e| format!("The download could not be stored: {}.", e.kind()))
+        self.store(&name, &bytes).map_err(|e| format!("The download could not be stored: {}.", e.kind()))
     }
 
-    /// Removes the installer of the last update.
+    /// Always in a new folder, because Windows also loads libraries that lie next to a program. One
+    /// that somebody else put into the old folder may be in use, and then it can't be removed.
+    fn store(&self, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+        self.clean();
+        private_dir(&self.folder)?;
+        let folder = self.folder.join(random());
+        // Fails if the folder is there already.
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&folder)?;
+        let path = folder.join(name);
+        fs::File::create_new(&path)?.write_all(bytes)?;
+        Ok(path)
+    }
+
+    /// Removes the installer of the last update, as far as that is possible.
     pub fn clean(&self) {
         let _ = fs::remove_dir_all(&self.folder);
     }
@@ -216,7 +229,7 @@ pub fn possible() -> bool {
 }
 
 /// Waits for the installer. False if it gave up.
-fn run(setup: &Path) -> std::io::Result<bool> {
+fn run(setup: &Path) -> io::Result<bool> {
     let mut command = std::process::Command::new(setup);
     // Without questions, and with the new Hush at the end. Not from its own folder, which can be
     // removed then.
@@ -296,7 +309,8 @@ mod tests {
         fs::write(updater.folder.join("version.dll"), "from somebody else").unwrap();
         let path = updater.fetch(Version(9, 0, 0)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"the installer");
-        assert_eq!(fs::read_dir(&updater.folder).unwrap().count(), 1, "nothing else is in its folder");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "nothing else is in its folder");
+        assert_eq!(fs::read_dir(&updater.folder).unwrap().count(), 1, "what was there is gone");
         updater.clean();
         assert!(!path.exists());
 
@@ -306,10 +320,48 @@ mod tests {
         assert!(updater.fetch(Version(9, 0, 1)).is_err(), "not released");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_installer_is_alone_even_if_something_cannot_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_mock, updater) = github("", b"the installer", b"the installer");
+        let stuck = updater.folder.join("stuck");
+        let allow = |mode| fs::set_permissions(&stuck, fs::Permissions::from_mode(mode)).unwrap();
+        fs::create_dir_all(&stuck).unwrap();
+        fs::write(stuck.join("version.dll"), "from somebody else").unwrap();
+        allow(0o500);
+        let (first, second) = (updater.fetch(Version(9, 0, 0)), updater.fetch(Version(9, 0, 0)));
+        let stayed = stuck.join("version.dll").exists();
+        allow(0o700);
+        let (first, second) = (first.unwrap(), second.unwrap());
+        let folder = second.parent().unwrap();
+        let mode = fs::metadata(folder).unwrap().permissions().mode();
+        let beside = fs::read_dir(folder).unwrap().count();
+        let kept = fs::read(&second).unwrap();
+        updater.clean();
+        assert!(stayed, "this test needs something that can't be removed, so don't run it as root");
+        assert_eq!(kept, b"the installer");
+        assert_eq!(beside, 1, "nothing else is in its folder");
+        assert_eq!(mode & 0o777, 0o700);
+        assert_ne!(first, second, "nobody can know the folder ahead of time");
+        assert!(!updater.folder.exists());
+    }
+
     #[test]
     fn a_download_from_elsewhere_is_refused() {
         let (mock, updater) = github("", b"", b"");
-        for place in ["https://evil.example/setup", "http://release-assets.githubusercontent.com/x", "", "/x"] {
+        for place in [
+            "https://evil.example/setup",
+            "http://release-assets.githubusercontent.com/x",
+            "https://raw.githubusercontent.com/evil/x/main/setup",
+            "https://gist.githubusercontent.com/evil/x/raw/setup",
+            "https://evil-release-assets.githubusercontent.com/x",
+            "https://evil.release-assets.githubusercontent.com/x",
+            "https://release-assets.githubusercontent.com.evil.example/x",
+            "https://release-assets.githubusercontent.com:8443/x",
+            "",
+            "/x",
+        ] {
             mock.script(move |_| to(place));
             assert!(updater.fetch(Version(9, 0, 0)).is_err(), "{place}");
         }

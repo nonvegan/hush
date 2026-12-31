@@ -6,9 +6,9 @@
 //! behind the one you left.
 
 use crate::api::{Account, Api, Change, Chunk, Repeat, Source, Start};
-use crate::auth::{Login, LoginError, Session};
+use crate::auth::{Login, LoginError, Session, Tokens, Verdict};
 use crate::cache::Cache;
-use crate::config::Paths;
+use crate::config::{Paths, fingerprint};
 use crate::lyrics::{self, Lyrics};
 use crate::model::*;
 use crate::net::{Error, Net};
@@ -143,7 +143,11 @@ pub struct Picture {
 pub enum Msg {
     LoginLink(String),
     LoginFailed(String),
+    /// Somebody else than before is about to be signed in, or somebody unknown.
+    Another,
     SignedIn(Place),
+    /// The fingerprint of who just signed in.
+    Owner(String),
     SignedOut,
     Chunk(Chunk),
     ChunkFailed(Source, usize, Error),
@@ -211,6 +215,9 @@ struct Out {
     tx: Sender<Msg>,
     wake: Wake,
     api: Shared,
+    /// The fingerprint of the account that Hush is used with, or was used with last. Only changed
+    /// while `api` is locked.
+    owner: Arc<Mutex<Option<String>>>,
 }
 
 impl Out {
@@ -227,6 +234,23 @@ impl Out {
         if now.as_ref().is_some_and(|now| Arc::ptr_eq(now, api)) {
             self.send(msg);
         }
+    }
+
+    /// Notes whose session this is, and tells it.
+    fn known(&self, api: &Arc<Api>, account: Account) {
+        let now = self.api.read().unwrap_or_else(|e| e.into_inner());
+        if now.as_ref().is_some_and(|now| Arc::ptr_eq(now, api)) {
+            self.belongs(Some(fingerprint(&account.id)));
+            self.send(Msg::Account(account));
+        }
+    }
+
+    fn owner(&self) -> Option<String> {
+        self.owner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn belongs(&self, owner: Option<String>) {
+        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = owner;
     }
 
     fn fail(&self, api: &Arc<Api>, error: Error) {
@@ -251,6 +275,9 @@ impl Out {
 type Chore = Option<Box<dyn FnOnce() + Send>>;
 
 type Shared = Arc<RwLock<Option<Arc<Api>>>>;
+
+/// A song or a place to save, or no longer, for the account that asked for it.
+type Wish = (Arc<Api>, Text, bool);
 
 fn current(api: &Shared) -> Option<Arc<Api>> {
     api.read().unwrap_or_else(|e| e.into_inner()).clone()
@@ -279,7 +306,7 @@ pub struct Engine {
     login: Option<Arc<AtomicBool>>,
     chores: Sender<Chore>,
     chores_done: Receiver<()>,
-    saves: Sender<(Text, bool)>,
+    saves: Sender<Wish>,
     changes: Sender<(Arc<Api>, Change)>,
     player: Sender<Order>,
     keeper: Option<JoinHandle<()>>,
@@ -297,6 +324,8 @@ enum Order {
     Save(Option<PathBuf>, Secret),
     Stop,
     Erase,
+    /// The program ends. Nothing after it counts.
+    End,
 }
 
 struct Keeper {
@@ -329,6 +358,7 @@ impl Keeper {
                     }
                 }
                 Order::Stop => self.stop(),
+                Order::End => break,
                 Order::Erase => {
                     self.stop();
                     if let Some(left) = self.home.erase() {
@@ -382,7 +412,8 @@ impl Engine {
         let (tx, inbox) = mpsc::channel();
         let (commands, orders) = mpsc::channel();
         let api = Shared::default();
-        let out = Out { tx, wake: Arc::new(wake), api: api.clone() };
+        let owner = Arc::new(Mutex::new(paths.load().owner));
+        let out = Out { tx, wake: Arc::new(wake), api: api.clone(), owner };
         let (player, player_orders) = mpsc::channel();
         let (chores, list) = mpsc::channel::<Chore>();
         let (done, chores_done) = mpsc::channel();
@@ -508,8 +539,12 @@ impl Engine {
 
     pub fn load(&self, job: Job) {
         match job {
-            Job::Save(uri, saved) => drop(self.saves.send((uri, saved))),
-            // For the account that is there now, and no later one.
+            // Both are for the account that is there now, and no later one.
+            Job::Save(uri, saved) => {
+                if let Some(api) = current(&self.api) {
+                    let _ = self.saves.send((api, uri, saved));
+                }
+            }
             Job::Change(change) => {
                 if let Some(api) = current(&self.api) {
                     let _ = self.changes.send((api, change));
@@ -552,7 +587,13 @@ impl Engine {
                 if keep {
                     cache.open(&vault);
                 }
-                enter(&shared, Api::new(net, session), place, &out, &commands);
+                {
+                    let mut now = shared.write().unwrap_or_else(|e| e.into_inner());
+                    *now = Some(Arc::new(Api::new(net, session)));
+                    // Before anything can arrive that belongs to this account.
+                    out.send(Msg::SignedIn(place));
+                }
+                let _ = commands.send(Cmd::SignedIn);
             }
             None => out.send(Msg::SignedOut),
         });
@@ -562,11 +603,20 @@ impl Engine {
         self.cancel_sign_in();
         let cancel = Arc::new(AtomicBool::new(false));
         self.login = Some(cancel.clone());
-        let (net, vault, client_id) = (self.net.clone(), self.vault.clone(), client_id.to_owned());
-        let (shared, out, commands) = (self.api.clone(), self.out.clone(), self.commands.clone());
-        let (cache, chores) = (self.cache.clone(), self.chores.clone());
+        let (net, client_id, chores) = (self.net.clone(), client_id.to_owned(), self.chores.clone());
+        let arrival = Arrival {
+            net: net.clone(),
+            client_id: client_id.clone(),
+            keep,
+            cancel: cancel.clone(),
+            vault: self.vault.clone(),
+            cache: self.cache.clone(),
+            out: self.out.clone(),
+            commands: self.commands.clone(),
+            player: self.player.clone(),
+        };
+        let out = self.out.clone();
         thread::spawn(move || {
-            let out = &out;
             let failed = |why: String| out.send(Msg::LoginFailed(why));
             let login = match Login::begin(&client_id) {
                 Ok(login) => login,
@@ -574,37 +624,7 @@ impl Engine {
             };
             out.send(Msg::LoginLink(login.url()));
             match login.finish(&net, &cancel) {
-                Ok(tokens) => {
-                    let out = out.clone();
-                    let cancelled = cancel.clone();
-                    let _ = chores.send(Some(Box::new(move || {
-                        // Cancelled, or signed out, while Spotify was still answering.
-                        if cancelled.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        // Asked for more permissions while signed in.
-                        let before = current(&shared);
-                        if let Some(before) = &before {
-                            before.retire();
-                        }
-                        match Session::start(net.clone(), &client_id, vault.clone(), tokens) {
-                            Ok((session, place)) => {
-                                let api = Api::new(net, session);
-                                // What is there may belong to another account.
-                                if !before.is_some_and(|before| api.succeed(&before)) {
-                                    cache.erase(&vault);
-                                }
-                                if keep {
-                                    cache.open(&vault);
-                                }
-                                enter(&shared, api, place, &out, &commands);
-                            }
-                            Err(e) => {
-                                out.send(Msg::LoginFailed(format!("Could not store the session: {}", e.kind())));
-                            }
-                        }
-                    })));
-                }
+                Ok(tokens) => drop(chores.send(Some(Box::new(move || arrival.run(tokens))))),
                 Err(LoginError::Cancelled) => {}
                 Err(LoginError::TimedOut) => failed("The browser didn't come back within five minutes.".into()),
                 Err(LoginError::Refused(why)) if why == "access_denied" => failed("You declined the request.".into()),
@@ -629,15 +649,21 @@ impl Engine {
         self.order(Order::Erase);
         self.jobs.clear();
         self.pictures.clear();
-        let api = self.api.write().unwrap_or_else(|e| e.into_inner()).take();
+        let api = {
+            let mut now = self.api.write().unwrap_or_else(|e| e.into_inner());
+            self.out.belongs(None);
+            // What arrived already is about the account too, or a sign-in that just ended.
+            self.inbox.try_iter().for_each(drop);
+            now.take()
+        };
         let (cache, vault, out) = (self.cache.clone(), self.vault.clone(), self.out.clone());
         self.chore(move || {
-            match api {
+            let gone = match api {
                 Some(api) => api.forget(),
                 None => vault.clear(),
-            }
+            };
             cache.erase(&vault);
-            if vault.load().is_some() {
+            if !gone {
                 let how = "To be safe, remove Hush on your Spotify account page.";
                 out.send(Msg::Problem(format!("The session could not be deleted from this computer. {how}")));
             }
@@ -649,6 +675,11 @@ impl Engine {
     pub fn keep(&self, keep: bool) {
         let (cache, vault) = (self.cache.clone(), self.vault.clone());
         self.chore(move || if keep { cache.open(&vault) } else { cache.erase(&vault) });
+    }
+
+    /// Where the session is kept. Nothing if it couldn't be stored.
+    pub fn place(&self) -> Option<Place> {
+        current(&self.api).and_then(|api| api.place())
     }
 
     fn order(&self, order: Order) {
@@ -688,6 +719,11 @@ impl Engine {
         self.order(Order::Stop);
     }
 
+    /// Unpairs the player on this computer and deletes its folders.
+    pub fn erase_player(&self) {
+        self.order(Order::Erase);
+    }
+
     pub fn save_player_key(&self, chosen: Option<PathBuf>, key: Secret) {
         self.order(Order::Save(chosen, key));
     }
@@ -699,43 +735,151 @@ impl Drop for Engine {
         self.jobs.close();
         self.pictures.close();
         self.closing.store(true, Ordering::Relaxed);
-        let _ = self.chores.send(None);
-        let api = current(&self.api);
-        if let Some(api) = &api {
+        if let Some(api) = current(&self.api) {
             api.finish(LAST_WAIT);
+            self.chore(move || api.settle());
         }
+        let _ = self.chores.send(None);
         // A keychain can be locked, and then nobody waits for it for long.
         let _ = self.chores_done.recv_timeout(LAST_WAIT);
-        // Without a sender left the keeper stops the player and ends.
-        self.player = mpsc::channel().0;
+        // Stops the player as well.
+        self.order(Order::End);
         if let Some(keeper) = self.keeper.take() {
             let _ = keeper.join();
         }
     }
 }
 
-fn enter(shared: &Shared, api: Api, place: Place, out: &Out, commands: &Sender<Cmd>) {
-    let mut now = shared.write().unwrap_or_else(|e| e.into_inner());
-    *now = Some(Arc::new(api));
-    // Before anything can arrive that belongs to this account.
-    out.send(Msg::SignedIn(place));
-    drop(now);
-    let _ = commands.send(Cmd::SignedIn);
+/// A sign-in after the browser came back. The session that is there goes on until the new one is
+/// stored, and nothing holds up the window meanwhile.
+struct Arrival {
+    net: Net,
+    client_id: String,
+    /// Whether lists and covers are kept.
+    keep: bool,
+    /// Set when the user cancels or signs out.
+    cancel: Arc<AtomicBool>,
+    vault: Vault,
+    cache: Cache,
+    out: Out,
+    commands: Sender<Cmd>,
+    player: Sender<Order>,
+}
+
+impl Arrival {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn failed(&self, error: &std::io::Error) {
+        if !self.cancelled() {
+            self.out.send(Msg::LoginFailed(format!("Could not store the session: {}", error.kind())));
+        }
+    }
+
+    fn open_cache(&self) {
+        if self.keep {
+            self.cache.open(&self.vault);
+        }
+    }
+
+    fn run(self, tokens: Tokens) {
+        if self.cancelled() {
+            return;
+        }
+        let session = match Session::start(self.net.clone(), &self.client_id, self.vault.clone(), tokens) {
+            Ok(session) => session,
+            Err(e) => return self.failed(&e),
+        };
+        let api = Arc::new(Api::new(self.net.clone(), session));
+        // Asked for more permissions while signed in.
+        let before = current(&self.out.api);
+        let known = self.out.owner();
+        let mut account = api.account().ok();
+        if account.is_none() && known.is_some() && !self.cancelled() {
+            account = api.account().ok();
+        }
+        // While Spotify was still answering.
+        if self.cancelled() {
+            return;
+        }
+        let owner = account.map(|account| fingerprint(&account.id));
+        let same = known.is_some() && known == owner;
+        if same {
+            if let Some(before) = &before {
+                api.succeed(before);
+            }
+            self.open_cache();
+        } else {
+            // What is there may belong to another account.
+            self.cache.erase(&self.vault);
+        }
+        let other = known.is_some() && !same;
+        let done = api.begin(before.as_deref(), |place| self.enter(&api, before.as_ref(), place, owner, other));
+        match done {
+            Ok(Verdict::Begins) => {
+                // Not earlier: the session before could still have put its lists there.
+                self.open_cache();
+                let _ = self.commands.send(Cmd::SignedIn);
+            }
+            Ok(Verdict::Returns) => self.open_cache(),
+            Ok(Verdict::Nobody) => self.cache.erase(&self.vault),
+            Err(e) => {
+                if before.is_some() {
+                    self.open_cache();
+                }
+                self.failed(&e);
+            }
+        }
+    }
+
+    /// Puts the new session in its place. Signing out sets `cancel` before it waits for this lock, so
+    /// it either is noticed here or finds the new session.
+    fn enter(
+        &self,
+        api: &Arc<Api>,
+        before: Option<&Arc<Api>>,
+        place: Place,
+        owner: Option<String>,
+        other: bool,
+    ) -> Verdict {
+        let mut now = self.out.api.write().unwrap_or_else(|e| e.into_inner());
+        if self.cancelled() {
+            let there = now.as_ref().zip(before).is_some_and(|(now, before)| Arc::ptr_eq(now, before));
+            return if there { Verdict::Returns } else { Verdict::Nobody };
+        }
+        if other {
+            // The player here is still signed in as the one before.
+            let _ = self.player.send(Order::Erase);
+            let _ = self.commands.send(Cmd::SignedOut);
+            self.out.send(Msg::Another);
+        }
+        *now = Some(api.clone());
+        self.out.belongs(owner.clone());
+        // Before anything can arrive that belongs to this account.
+        self.out.send(Msg::SignedIn(place));
+        if let Some(owner) = owner {
+            self.out.send(Msg::Owner(owner));
+        }
+        Verdict::Begins
+    }
 }
 
 /// Saves and removes songs in the order it was asked for. Of several wishes for one song only the
-/// last counts.
-fn save(wishes: &Receiver<(Text, bool)>, out: &Out) {
-    let mut waiting = VecDeque::new();
-    while let Some((uri, saved)) = waiting.pop_front().or_else(|| wishes.recv().ok()) {
+/// last counts. Those of a session that is over are dropped.
+fn save(wishes: &Receiver<Wish>, out: &Out) {
+    let mut waiting: VecDeque<Wish> = VecDeque::new();
+    while let Some((api, uri, saved)) = waiting.pop_front().or_else(|| wishes.recv().ok()) {
+        let again = |waiting: &VecDeque<Wish>| {
+            waiting.iter().any(|(whose, later, _)| Arc::ptr_eq(whose, &api) && *later == uri)
+        };
         waiting.extend(wishes.try_iter());
-        if waiting.iter().any(|(later, _)| *later == uri) {
+        if again(&waiting) || !current(&out.api).is_some_and(|now| Arc::ptr_eq(&now, &api)) {
             continue;
         }
-        let Some(api) = current(&out.api) else { continue };
         let done = api.save(&uri, saved);
         waiting.extend(wishes.try_iter());
-        let changed = waiting.iter().any(|(later, _)| *later == uri);
+        let changed = again(&waiting);
         match done {
             Err(Error::SignedOut) => out.ended(&api),
             _ if changed => {}
@@ -806,7 +950,7 @@ fn load(api: &Arc<Api>, job: Job, out: &Out, cache: &Cache) {
         // Without an answer playlists just can't be changed, until it is asked for again.
         Job::Account => {
             if let Ok(account) = api.account() {
-                out.tell(api, Msg::Account(account));
+                out.known(api, account);
             }
         }
         // These have their own ways.

@@ -362,16 +362,18 @@ pub fn image_allowed(url: &str) -> bool {
     https_from(url, &[".scdn.co", ".spotifycdn.com"])
 }
 
-/// Where GitHub keeps the files of releases.
+/// Where GitHub keeps the files of releases. Its other servers have files that anybody can put there.
 fn release_allowed(url: &str) -> bool {
-    https_from(url, &[".githubusercontent.com"])
+    https_from(url, &["release-assets.githubusercontent.com", "objects.githubusercontent.com"])
 }
 
+/// A host that begins with a dot stands for all servers below it.
 fn https_from(url: &str, hosts: &[&str]) -> bool {
     let Ok(uri) = url.parse::<Uri>() else { return false };
     let Some(authority) = uri.authority() else { return false };
     let host = authority.host();
-    uri.scheme_str() == Some("https") && authority.as_str() == host && hosts.iter().any(|end| host.ends_with(end))
+    let known = |one: &&str| host == *one || one.starts_with('.') && host.ends_with(*one);
+    uri.scheme_str() == Some("https") && authority.as_str() == host && hosts.iter().any(known)
 }
 
 fn usual_server(url: &str) -> Option<String> {
@@ -439,6 +441,25 @@ mod tests {
             "",
         ] {
             assert!(!image_allowed(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_the_servers_for_releases_pass() {
+        assert!(release_allowed(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1?sig=2"
+        ));
+        assert!(release_allowed("https://objects.githubusercontent.com/github-production-release-asset/1?sig=2"));
+        for bad in [
+            "https://githubusercontent.com/x",
+            "https://raw.githubusercontent.com/x",
+            "https://gist.githubusercontent.com/x",
+            "https://evil-release-assets.githubusercontent.com/x",
+            "https://evil.objects.githubusercontent.com/x",
+            "https://objects.githubusercontent.com@evil.com/x",
+            "http://objects.githubusercontent.com/x",
+        ] {
+            assert!(!release_allowed(bad), "{bad}");
         }
     }
 

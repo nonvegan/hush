@@ -1,13 +1,15 @@
 //! Spotify Web API calls. Only endpoints that the Personal tier allows.
 
-use crate::auth::{self, Session};
+use crate::auth::{self, Session, Verdict};
 use crate::model::*;
 use crate::net::{self, Body, Error, Method, Net};
 use crate::recent::{self, Play, Recent};
+use crate::secret::Place;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -272,12 +274,21 @@ impl Api {
         }
     }
 
-    pub fn forget(&self) {
-        self.session.forget();
+    /// False if something may be left.
+    pub fn forget(&self) -> bool {
+        self.session.forget()
     }
 
-    pub fn retire(&self) {
-        self.session.retire();
+    pub fn begin(&self, before: Option<&Self>, enter: impl FnOnce(Place) -> Verdict) -> io::Result<Verdict> {
+        self.session.begin(before.map(|before| &before.session), enter)
+    }
+
+    pub fn place(&self) -> Option<Place> {
+        self.session.place()
+    }
+
+    pub fn settle(&self) {
+        self.session.settle();
     }
 
     pub fn finish(&self, patience: Duration) {
@@ -696,16 +707,13 @@ impl Api {
         !auth::FOLLOW.iter().any(|scope| self.session.lacks(scope))
     }
 
-    /// Goes on with what an earlier session of the same account knew. Returns false, and knows nothing,
-    /// if it isn't certain that it is the same.
-    pub fn succeed(&self, before: &Self) -> bool {
-        let who = before.who.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if who.is_none() || self.account().ok().map(|now| now.id) != who {
-            return false;
+    /// Goes on with what an earlier session of the same account knew, if both were asked whose they are.
+    pub fn succeed(&self, before: &Self) {
+        let who = |api: &Self| api.who.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if who(before).is_some() && who(before) == who(self) {
+            let diary = before.diary.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            self.recall(before.recents(), diary.into_iter().map(Item::Track).collect());
         }
-        let diary = before.diary.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        self.recall(before.recents(), diary.into_iter().map(Item::Track).collect());
-        true
     }
 
     /// Carries out a change. A new playlist is returned.

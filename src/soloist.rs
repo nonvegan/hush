@@ -7,6 +7,7 @@ use crate::secret::{private_dir, write_private};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -421,7 +422,9 @@ impl Notes {
         if !about || words.contains("spotify:") || words.contains("logged in as") {
             return;
         }
-        let time = front.split_whitespace().next().unwrap_or_default().to_owned();
+        // Anything else could be a name or an address.
+        let time = front.split_whitespace().next().filter(|word| is_time(word));
+        let time = time.map(|word| format!("{word} ")).unwrap_or_default();
         let words = anonymous(words.trim());
         let mut lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // Apps look every few seconds. Once is enough to know.
@@ -442,8 +445,8 @@ impl Notes {
     pub fn text(&self) -> String {
         let lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let line = |(time, words, times): &(String, String, usize)| match times {
-            1 => format!("{time} {words}\n"),
-            _ => format!("{time} {words} (x{times})\n"),
+            1 => format!("{time}{words}\n"),
+            _ => format!("{time}{words} (x{times})\n"),
         };
         lines.iter().map(line).collect()
     }
@@ -456,6 +459,16 @@ pub fn discreet(status: &Status) -> Status {
         Status::Failed(why) => Status::Failed(anonymous(why)),
         other => other.clone(),
     }
+}
+
+/// Like `23:22:24` or `23:22:24.246`.
+fn is_time(word: &str) -> bool {
+    let fits = |(at, byte): (usize, u8)| match at {
+        2 | 5 => byte == b':',
+        8 => byte == b'.',
+        _ => byte.is_ascii_digit(),
+    };
+    (8..=15).contains(&word.len()) && word.bytes().enumerate().all(fits)
 }
 
 /// Leaves out ids, public addresses and the names of folders.
@@ -794,7 +807,29 @@ fn unpacked(folder: &Path) -> Vec<PathBuf> {
     found.into_iter().rev().map(|(_, dir)| dir).collect()
 }
 
-/// Looks in the chosen place first, then where people usually install programs.
+/// The first program on `path` that not everybody on this computer could have put there or changed.
+#[cfg(unix)]
+fn on_path(path: &OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let closed = |place: &Path| fs::metadata(place).is_ok_and(|about| about.permissions().mode() & 0o002 == 0);
+    // Also where it really is, if it is a link.
+    let safe = |dir: &Path| {
+        let real = dir.join(PROGRAM).canonicalize().ok().filter(|real| real.is_file())?;
+        (closed(dir) && closed(&real) && closed(real.parent()?)).then(|| dir.join(PROGRAM))
+    };
+    // A relative entry would run whatever sits in the current folder.
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).find_map(|dir| safe(&dir))
+}
+
+/// Nothing on Windows: every user of the computer can often write to folders on PATH there, like
+/// `C:\tools`, and nobody is told to put Soloist into one.
+#[cfg(not(unix))]
+fn on_path(_: &OsStr) -> Option<PathBuf> {
+    None
+}
+
+/// Looks only in the chosen place, if there is one. Otherwise in Hush's own place, and then where
+/// packages install programs.
 pub fn find(chosen: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = chosen {
         let path = if path.is_dir() { path.join(PROGRAM) } else { path.to_owned() };
@@ -802,15 +837,9 @@ pub fn find(chosen: Option<&Path>) -> Option<PathBuf> {
     }
     let usual = folder();
     let inside = usual.as_deref().filter(|_| cfg!(windows)).map(unpacked).unwrap_or_default();
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    // Hush's own place first. Other users of this computer may be able to write to a folder on PATH.
-    usual
-        .into_iter()
-        .chain(inside)
-        // A relative entry would run whatever sits in the current folder.
-        .chain(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))
-        .map(|dir| dir.join(PROGRAM))
-        .find(|p| p.is_file())
+    // The program also gets the key, so Hush's own place, which belongs to the user, comes before PATH.
+    let own = usual.into_iter().chain(inside).map(|dir| dir.join(PROGRAM)).find(|p| p.is_file());
+    own.or_else(|| on_path(&std::env::var_os("PATH")?))
 }
 
 #[derive(Default, Deserialize)]
@@ -1040,6 +1069,21 @@ mod tests {
     }
 
     #[test]
+    fn the_notes_begin_with_a_time_or_with_nothing() {
+        for front in ["someone@example.com", "81.2.69.142", "81.2.69.1:80", "2001:470:1:2::3", "5551234567", "/home/x"]
+        {
+            let notes = Notes::default();
+            notes.add(&format!("{front} E [/f:129      ] login failed"));
+            assert_eq!(notes.text(), "login failed\n", "{front}");
+        }
+        for front in ["23:22:24", "23:22:24.246", "23:22:24.246813"] {
+            let notes = Notes::default();
+            notes.add(&format!("{front} E [/f:129      ] login failed"));
+            assert_eq!(notes.text(), format!("{front} login failed\n"));
+        }
+    }
+
+    #[test]
     fn only_complaints_are_repeated() {
         let line = "23:22:33.013 E [/f:88     ] the data directory is in use\r\n";
         assert_eq!(complaint(line).as_deref(), Some("the data directory is in use"));
@@ -1093,6 +1137,43 @@ mod tests {
         let found = unpacked(&root);
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(found, ["a-new", "b-old", "c-older"].map(|n| root.join(n)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_anybody_could_have_planted_is_not_used() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("hush-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let make = |name: &str, folder: u32, program: u32| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(PROGRAM), "").unwrap();
+            fs::set_permissions(dir.join(PROGRAM), fs::Permissions::from_mode(program)).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(folder)).unwrap();
+            dir
+        };
+        let link = |name: &str, to: &Path| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            symlink(to.join(PROGRAM), dir.join(PROGRAM)).unwrap();
+            dir
+        };
+        let (open, sticky) = (make("open", 0o777, 0o755), make("sticky", 0o1777, 0o755));
+        let (changeable, normal) = (make("changeable", 0o755, 0o757), make("normal", 0o755, 0o755));
+        let (astray, linked) = (link("astray", &open), link("linked", &normal));
+        symlink(&open, root.join("alias")).unwrap();
+        let look = |dirs: &[&Path]| on_path(&std::env::join_paths(dirs).unwrap());
+        let alias = root.join("alias");
+        let refused = [&*open, &sticky, &changeable, &astray, &alias, Path::new("relative"), &root];
+        let alone = refused.map(|dir| look(&[dir]));
+        let after = look(&[&refused[..], &[&*normal]].concat());
+        let through = look(&[&linked]);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(alone, [const { None }; 7]);
+        assert_eq!(after, Some(normal.join(PROGRAM)));
+        assert_eq!(through, Some(linked.join(PROGRAM)));
     }
 
     #[test]

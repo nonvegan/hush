@@ -28,7 +28,7 @@ mod widgets;
 
 use crate::api::{At, Chunk, Release, Repeat, Source, Start, Tab};
 use crate::clock::Clock;
-use crate::config::{Config, Paths, Theme};
+use crate::config::{Config, Paths, Theme, fingerprint};
 use crate::engine::{Attention, Cmd, Engine, Job, Msg, Playing};
 use crate::lyrics::Lyrics;
 use crate::model::*;
@@ -43,7 +43,7 @@ use motion::Step;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Lists older than this are fetched again when opened. The old rows stay until then.
 const FRESH: Duration = Duration::from_secs(300);
@@ -529,6 +529,14 @@ impl App {
                 self.say(why);
             }
             Msg::LoginFailed(why) => self.stage = Stage::Welcome { waiting: None, trouble: Some(why) },
+            Msg::Another => {
+                self.leave();
+                self.config.pinned.clear();
+                self.config.owner = None;
+                self.store();
+                // So that the player starts anew, also if it ran until now.
+                self.stage = Stage::Resuming;
+            }
             Msg::SignedIn(place) => {
                 self.place = Some(place);
                 self.allowing = None;
@@ -608,7 +616,11 @@ impl App {
                 }
                 self.say(error.to_string());
             }
-            Msg::Account(account) => self.known(ctx, account),
+            Msg::Owner(owner) => self.belongs(owner),
+            Msg::Account(account) => {
+                self.belongs(fingerprint(&account.id));
+                self.known(ctx, account);
+            }
             Msg::Changed(change, result) => self.changed(change, result),
             Msg::Queued => self.requeue(),
             Msg::Lyrics(uri, found) => {
@@ -673,15 +685,33 @@ impl App {
         self.pick_device = false;
         self.shown = "".into();
         self.place = None;
+        self.key.zeroize();
         self.player = Status::Off;
         self.views = vec![View::of(Page::Home)];
         self.at = 0;
     }
 
+    /// Notes whose settings these are.
+    fn belongs(&mut self, owner: String) {
+        if self.config.owner.as_ref() == Some(&owner) {
+            return;
+        }
+        // Hush may have ended in the middle of the last sign-in, with things of the account before.
+        if self.config.owner.replace(owner).is_some() {
+            self.config.pinned.clear();
+            self.engine.erase_player();
+            if self.config.local_playback {
+                self.engine.start_player(None);
+            }
+        }
+        self.store();
+    }
+
     pub(crate) fn sign_out(&mut self) {
         self.engine.sign_out();
         // They say what this account listens to.
-        if !std::mem::take(&mut self.config.pinned).is_empty() {
+        let pinned = std::mem::take(&mut self.config.pinned);
+        if self.config.owner.take().is_some() || !pinned.is_empty() {
             self.store();
         }
         self.leave();

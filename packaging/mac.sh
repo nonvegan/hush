@@ -67,8 +67,14 @@ plutil -lint "$app/Contents/Info.plist"
 
 # Not a signature with a name, which only Apple's paid program gives. But without any, Macs with
 # Apple's own processors don't start a program at all.
-codesign --force --sign - "$app"
+#
+# With the runtime option, no other program can make Hush load its code and act as Hush.
+codesign --force --options runtime --sign - "$app"
 codesign --verify --strict "$app"
+if ! codesign --display --verbose "$app" 2>&1 | grep -q 'flags=[^ ]*runtime'; then
+    echo "The signature of $app doesn't have the runtime option." >&2
+    exit 1
+fi
 
 ln -s /Applications "$work/image/Applications"
 # Now and then the system still looks at the new files, and says that they are busy.
