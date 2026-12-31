@@ -25,6 +25,7 @@ program, and a web page could have put one there. It isn't signed, so Windows ma
 ## Mac
 
 `packaging/mac.sh` builds an app for Apple and Intel Macs, on a Mac, and puts it in `dist/Hush-<version>.dmg`.
+Use Xcode 26 or newer for light and dark Dock icons. With only the Command Line Tools, the icon is static.
 It isn't signed by a developer that Apple knows.
 
 ## Releases

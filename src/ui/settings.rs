@@ -68,7 +68,17 @@ impl App {
         if newer {
             self.updates(ui, acts, p);
         }
-        if cfg!(any(windows, feature = "mock")) {
+        if cfg!(target_os = "macos") {
+            card(ui, "Window", p, |ui| {
+                let words = "Hush starts hidden. Click its Dock icon to open the window.";
+                if switch(ui, "Start at login", words, self.autostart, p) {
+                    if !startup::turn(!self.autostart) {
+                        self.say("Couldn't change login settings. Make sure Hush is installed in Applications.");
+                    }
+                    self.autostart = startup::on();
+                }
+            });
+        } else if cfg!(any(windows, feature = "mock")) {
             card(ui, "Window", p, |ui| {
                 if switch(
                     ui,

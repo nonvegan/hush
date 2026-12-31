@@ -21,7 +21,6 @@ const EARLY: u64 = 120;
 const GLIDE: Duration = Duration::from_millis(180);
 /// Scrolling that began on another page can still be rolling out when the lyrics open.
 const ROLL: Duration = Duration::from_millis(450);
-const FRAME: Duration = Duration::from_millis(16);
 
 /// How far the page has moved with the song.
 #[derive(Default)]
@@ -217,7 +216,7 @@ impl App {
             acts.push(Act::Do(Do::Seek(ms)));
         }
         if follow.glide.is_some() {
-            ui.ctx().request_repaint_after(FRAME);
+            ui.ctx().request_repaint();
         } else if let Some(next) = lines.get(at.map_or(0, |i| i + 1)).filter(|_| self.now.playing) {
             ui.ctx().request_repaint_after(Duration::from_millis(next.ms.saturating_sub(position) + 1));
         }

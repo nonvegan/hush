@@ -96,8 +96,11 @@ It doesn't connect? See [Help](docs/help.md).
 
 On Windows, closing the window leaves Hush as an icon next to the clock, so that it opens at once. Click the icon to open
 it, or right-click it for play, next, previous and quit. While only the icon is there, Hush asks Spotify just once an hour
-what was played last. Settings → General changes this, and can start Hush together with Windows. On a Mac and on Linux,
-closing the window quits Hush.
+what was played last. Settings → General changes this, and can start Hush together with Windows. On Linux, closing the
+window quits Hush.
+
+On a Mac, clicking the red close button or pressing `Cmd W` hides Hush and keeps music playing. Click Hush in the Dock
+to bring it back. Press `Cmd Q` to quit. To start Hush hidden when you sign in, turn on Settings → General → Start at login.
 
 To remove Hush, sign out in Settings first. That deletes your session, the lists and the covers. Then uninstall it
 like any other program.

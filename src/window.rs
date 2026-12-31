@@ -17,6 +17,8 @@ use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+#[cfg(target_os = "macos")]
+use winit::platform::macos::ActiveEventLoopExtMacOS;
 use winit::window::WindowId;
 
 #[derive(Default)]
@@ -31,6 +33,8 @@ pub struct Start {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum Signal {
     Open,
+    #[cfg(target_os = "macos")]
+    Hide,
     Quit,
     /// Asks Spotify what is playing.
     Glance,
@@ -166,6 +170,8 @@ impl eframe::App for Window {
                 Signal::Back => self.app.back(),
                 Signal::Play(on) if on != self.app.now.playing => self.app.act(Do::Toggle),
                 Signal::Play(_) => {}
+                #[cfg(target_os = "macos")]
+                Signal::Hide => {}
                 Signal::Open | Signal::Quit => {}
             }
         }
@@ -197,6 +203,10 @@ impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         #[cfg(windows)]
         self.caption(ui.visuals().dark_mode);
+        #[cfg(target_os = "macos")]
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)) {
+            self.bell.ring(Signal::Hide);
+        }
         self.app.ui(ui);
         #[cfg(windows)]
         self.corners();
@@ -209,9 +219,41 @@ impl eframe::App for Window {
     }
 }
 
+/// OpenGL can return from two swaps close together on ProMotion displays. Keep
+/// redraws on a steady cadence while still accepting input between frames.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Frames {
+    interval: Option<std::time::Duration>,
+    next: Option<Instant>,
+    pending: Option<WindowId>,
+}
+
+#[cfg(target_os = "macos")]
+impl Frames {
+    fn defer(&mut self, id: WindowId, now: Instant) -> bool {
+        let Some(interval) = self.interval else {
+            *self = Self::default();
+            return false;
+        };
+        let next = self.next.unwrap_or(now);
+        if now < next {
+            self.pending = Some(id);
+            return true;
+        }
+        self.pending = None;
+        // Keep small timer delays from accumulating. After a stall or idle time,
+        // start a fresh interval instead of drawing several frames to catch up.
+        self.next = Some(if now - next > interval / 2 { now + interval } else { next + interval });
+        false
+    }
+}
+
 /// Stands between the system and eframe. While only the icon is there, eframe is told that
 /// something covers the window. It then draws nothing, and the app still hears its messages.
 struct Host<'a> {
+    #[cfg(target_os = "macos")]
+    frames: Frames,
     inner: EframeWinitApplication<'a>,
     shared: Rc<Shared>,
     bell: Bell,
@@ -270,6 +312,8 @@ impl Host<'_> {
         while let Ok(signal) = self.signals.try_recv() {
             match signal {
                 Signal::Open => self.open(event_loop),
+                #[cfg(target_os = "macos")]
+                Signal::Hide => event_loop.hide_application(),
                 Signal::Quit => {
                     if let Some(window) = self.window() {
                         self.inner.window_event(event_loop, window.id(), WindowEvent::CloseRequested);
@@ -287,7 +331,7 @@ impl ApplicationHandler<UserEvent> for Host<'_> {
             self.tray = Tray::new(&self.bell);
             self.shared.icon.set(self.tray.is_some());
         }
-        let hidden = std::mem::take(&mut self.background) && self.tray.is_some();
+        let hidden = self.tray.is_some() && std::mem::take(&mut self.background);
         self.shared.hidden.set(hidden);
         self.inner.resumed(event_loop);
         if hidden {
@@ -299,7 +343,42 @@ impl ApplicationHandler<UserEvent> for Host<'_> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        #[cfg(target_os = "macos")]
+        if let Some(window) = self.window().filter(|w| w.id() == id) {
+            match event {
+                WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    self.frames.interval = None;
+                }
+                WindowEvent::Occluded(true) | WindowEvent::Destroyed => {
+                    self.frames = Frames::default();
+                }
+                WindowEvent::RedrawRequested => {
+                    if self.frames.interval.is_none() {
+                        self.frames.interval = window
+                            .current_monitor()
+                            .and_then(|screen| screen.refresh_rate_millihertz())
+                            .filter(|&rate| rate > 0)
+                            .map(|rate| std::time::Duration::from_secs_f64(1000.0 / f64::from(rate)));
+                    }
+                    if self.frames.defer(id, Instant::now()) {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
         match event {
+            #[cfg(target_os = "macos")]
+            WindowEvent::RedrawRequested if self.background => {
+                // eframe makes the window visible on the first frame.
+                self.background = false;
+                self.inner.window_event(event_loop, id, event);
+                event_loop.hide_application();
+            }
+            // Let macOS restore the window from the Dock. An explicit Quit goes
+            // straight to eframe in settle(), bypassing this close handler.
+            #[cfg(target_os = "macos")]
+            WindowEvent::CloseRequested if self.window().is_some_and(|w| w.id() == id) => event_loop.hide_application(),
             WindowEvent::CloseRequested if self.shared.stays.get() => self.hide(event_loop),
             // The system's own idea of it doesn't count while only the icon is there.
             WindowEvent::Occluded(_) if self.shared.hidden.get() => {}
@@ -324,6 +403,19 @@ impl ApplicationHandler<UserEvent> for Host<'_> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.inner.about_to_wait(event_loop);
+        #[cfg(target_os = "macos")]
+        if let (Some(id), Some(next)) = (self.frames.pending, self.frames.next) {
+            use winit::event_loop::ControlFlow;
+            if Instant::now() >= next {
+                self.window_event(event_loop, id, WindowEvent::RedrawRequested);
+            } else {
+                match event_loop.control_flow() {
+                    ControlFlow::Poll => {}
+                    ControlFlow::WaitUntil(time) if time <= next => {}
+                    _ => event_loop.set_control_flow(ControlFlow::WaitUntil(next)),
+                }
+            }
+        }
     }
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
@@ -340,8 +432,8 @@ impl ApplicationHandler<UserEvent> for Host<'_> {
 }
 
 pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result {
-    // On Windows the icons have the sizes it asks for, and eframe would put its own over them.
-    let icon = if cfg!(windows) {
+    // Keep the native Windows icons and let macOS select the bundle icon for the Dock.
+    let icon = if cfg!(any(windows, target_os = "macos")) {
         egui::IconData::default()
     } else {
         egui::IconData { rgba: icon::rgba(64), width: 64, height: 64 }
@@ -368,7 +460,13 @@ pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result
         });
     }
     let shared = Rc::new(Shared::default());
-    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    let mut builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    if start.background {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_activate_ignoring_other_apps(false);
+    }
+    let event_loop = builder.build()?;
     let (ours, ring) = (shared.clone(), bell.clone());
     let create: eframe::AppCreator<'_> = Box::new(move |cc| {
         let window = cc.winit_window().cloned();
@@ -405,7 +503,36 @@ pub fn run(net: Net, vault: Vault, paths: Paths, start: Start) -> eframe::Result
         }))
     });
     let inner = eframe::create_native("hush", options, create, &event_loop);
-    let mut host = Host { inner, shared, bell, signals, tray: None, background: start.background };
+    let mut host = Host {
+        #[cfg(target_os = "macos")]
+        frames: Frames::default(),
+        inner,
+        shared,
+        bell,
+        signals,
+        tray: None,
+        background: start.background,
+    };
     event_loop.run_app(&mut host)?;
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn redraws_keep_the_display_cadence_and_restart_after_idle() {
+    use std::time::Duration;
+    let interval = Duration::from_secs_f64(1.0 / 120.0);
+    let mut frames = Frames { interval: Some(interval), ..Frames::default() };
+    let id = WindowId::dummy();
+    let start = Instant::now();
+    assert!(!frames.defer(id, start));
+    assert!(frames.defer(id, start + interval / 3));
+    assert!(frames.defer(id, start + interval / 2));
+    assert_eq!(frames.pending, Some(id));
+    assert!(!frames.defer(id, start + interval + Duration::from_micros(300)));
+    assert_eq!(frames.pending, None);
+    assert_eq!(frames.next, Some(start + 2 * interval));
+    let later = start + Duration::from_secs(3);
+    assert!(!frames.defer(id, later));
+    assert_eq!(frames.next, Some(later + interval));
 }

@@ -23,10 +23,22 @@ lipo -create -output "$app/Contents/MacOS/Hush" \
 
 rustc -O packaging/icon.rs -o "$work/icon"
 "$work/icon" "$work/hush.iconset"
-for picture in "$work"/hush.iconset/*.png; do
-    sips -s format png "$picture" --out "$picture" >/dev/null
-done
-iconutil -c icns "$work/hush.iconset" -o "$app/Contents/Resources/Hush.icns"
+# Icon Composer masks the tile and selects the background for the Dock's appearance.
+resources=$app/Contents/Resources
+if xcrun --find ictool >/dev/null 2>&1; then
+    mkdir -p "$work/Hush.icon/Assets"
+    cp packaging/icon.json "$work/Hush.icon/icon.json"
+    cp "$work/hush.iconset/icon_512x512@2x.png" "$work/Hush.icon/Assets/Hush.png"
+    xcrun actool "$PWD/$work/Hush.icon" --compile "$PWD/$resources" --app-icon Hush \
+        --platform macosx --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" \
+        --output-partial-info-plist "$PWD/$work/icon.plist" --output-format human-readable-text
+else
+    # Older Xcode and standalone Command Line Tools only support the static icon.
+    for picture in "$work"/hush.iconset/*.png; do
+        sips -s format png "$picture" --out "$picture" >/dev/null
+    done
+    iconutil -c icns "$work/hush.iconset" -o "$resources/Hush.icns"
+fi
 
 cat > "$app/Contents/Info.plist" <<END
 <?xml version="1.0" encoding="UTF-8"?>
@@ -48,6 +60,9 @@ cat > "$app/Contents/Info.plist" <<END
 </dict>
 </plist>
 END
+if [ -f "$resources/Assets.car" ]; then
+    plutil -insert CFBundleIconName -string Hush "$app/Contents/Info.plist"
+fi
 plutil -lint "$app/Contents/Info.plist"
 
 # Not a signature with a name, which only Apple's paid program gives. But without any, Macs with
