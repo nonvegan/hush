@@ -266,8 +266,8 @@ enum Cover {
     Failed,
     /// Asked for again after this moment.
     Later(Instant),
-    /// With the frame that used it last, the colour that it leaves an impression of, and one for what is drawn on it.
-    Ready(TextureHandle, u64, [u8; 3], [u8; 3]),
+    /// With the frame that used it last, and its colours.
+    Ready(TextureHandle, u64, theme::Look),
 }
 
 #[derive(Default)]
@@ -284,20 +284,16 @@ impl Covers {
         Some((texture.id(), texture.resolution_vec2()))
     }
 
-    /// The colour of a cover of which any size is there.
-    fn tone(&self, cover: &crate::model::Covers) -> Option<[u8; 3]> {
+    /// The colours of a cover of which any size is there.
+    fn look(&self, cover: &crate::model::Covers) -> Option<&theme::Look> {
         [&cover.small, &cover.large, &cover.full].into_iter().find_map(|url| match self.known.get(url) {
-            Some(Cover::Ready(_, _, tone, _)) => Some(*tone),
+            Some(Cover::Ready(_, _, look)) => Some(look),
             _ => None,
         })
     }
 
-    /// The same for what is drawn on it.
-    fn accent(&self, cover: &crate::model::Covers) -> Option<[u8; 3]> {
-        [&cover.small, &cover.large, &cover.full].into_iter().find_map(|url| match self.known.get(url) {
-            Some(Cover::Ready(_, _, _, accent)) => Some(*accent),
-            _ => None,
-        })
+    fn tone(&self, cover: &crate::model::Covers) -> Option<[u8; 3]> {
+        self.look(cover).map(|look| look.tone)
     }
 
     fn get(&mut self, engine: &Engine, url: &Text) -> Option<(egui::TextureId, egui::Vec2)> {
@@ -639,8 +635,8 @@ impl App {
                 // Mipmaps keep covers clean when they are drawn much smaller than they are.
                 let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
                 let texture = ctx.load_texture("cover", image, options);
-                let (tone, accent) = (theme::tone(&picture.rgb), theme::accent(&picture.rgb));
-                self.covers.known.insert(picture.url, Cover::Ready(texture, self.covers.frame, tone, accent));
+                let look = theme::Look::of(&picture.rgb, picture.size);
+                self.covers.known.insert(picture.url, Cover::Ready(texture, self.covers.frame, look));
             }
             Msg::PictureFailed(url, again) => {
                 let next = if again { Cover::Later(Instant::now() + COVER_PAUSE) } else { Cover::Failed };

@@ -216,6 +216,81 @@ pub fn accent(rgb: &[u8]) -> [u8; 3] {
     display(soft.map(|part| part + (1.0 - part) * white))
 }
 
+/// How many colours a blurred picture has across, and as many down.
+const HAZE: usize = 64;
+/// How far the blur reaches, in those: the sigma of a Gaussian one.
+const SIGMA: f32 = 1.6;
+
+/// The middle of a picture with so few colours, row by row.
+fn small(rgb: &[u8], size: [usize; 2]) -> Vec<[f32; 3]> {
+    let pixels = rgb.as_chunks::<3>().0;
+    let side = size[0].min(size[1]);
+    let [left, top] = size.map(|whole| (whole - side) / 2);
+    let part = |i: usize| (i * side / HAZE)..((i + 1) * side / HAZE).max(i * side / HAZE + 1);
+    // Some pixels of a large picture are enough.
+    let step = (side / HAZE / 8).max(1);
+    let mean = |row: usize, column: usize| {
+        let (mut sum, mut all) = ([0_u32; 3], 0);
+        for y in part(row).step_by(step) {
+            for x in part(column).step_by(step) {
+                let pixel = pixels[(top + y) * size[0] + left + x];
+                sum = std::array::from_fn(|i| sum[i] + u32::from(pixel[i]));
+                all += 1;
+            }
+        }
+        sum.map(|sum| sum as f32 / all as f32)
+    };
+    (0..HAZE * HAZE).map(|i| mean(i / HAZE, i % HAZE)).collect()
+}
+
+/// That picture as it looks through frosted glass.
+fn haze(small: &[[f32; 3]]) -> Vec<[u8; 3]> {
+    // First across and then down, which is the same as both at once.
+    let across = blur(small, |i, by| i - i % HAZE + (i % HAZE).saturating_add_signed(by).min(HAZE - 1));
+    let both = blur(&across, |i, by| (i / HAZE).saturating_add_signed(by).min(HAZE - 1) * HAZE + i % HAZE);
+    both.into_iter().map(|colour| colour.map(|part| part.round() as u8)).collect()
+}
+
+/// A Gaussian blur in one direction. `beside` finds the colour that is so many steps from another one.
+fn blur(colours: &[[f32; 3]], beside: impl Fn(usize, isize) -> usize) -> Vec<[f32; 3]> {
+    let reach = (3.0 * SIGMA).ceil() as isize;
+    let weights: Vec<_> = (-reach..=reach).map(|by| (by, (-0.5 * (by as f32 / SIGMA).powi(2)).exp())).collect();
+    let all: f32 = weights.iter().map(|(_, weight)| weight).sum();
+    let mix = |i: usize| {
+        weights.iter().fold([0.0; 3], |sum: [f32; 3], (by, weight)| {
+            let colour = colours[beside(i, *by)];
+            std::array::from_fn(|part| sum[part] + colour[part] * weight / all)
+        })
+    };
+    (0..colours.len()).map(mix).collect()
+}
+
+/// What is known about the colours of a picture.
+pub struct Look {
+    /// The one that it leaves an impression of.
+    pub tone: [u8; 3],
+    /// For what is drawn on it.
+    pub accent: [u8; 3],
+    haze: Vec<[u8; 3]>,
+}
+
+impl Look {
+    pub fn of(rgb: &[u8], size: [usize; 2]) -> Self {
+        Self { tone: tone(rgb), accent: accent(rgb), haze: haze(&small(rgb, size)) }
+    }
+
+    /// The blurred picture at a place in it, from 0 to 1 across and down.
+    pub fn blurred(&self, x: f32, y: f32) -> [f32; 3] {
+        let place = |part: f32| (part * HAZE as f32 - 0.5).clamp(0.0, (HAZE - 1) as f32);
+        let (x, y) = (place(x), place(y));
+        let (column, row) = (x as usize, y as usize);
+        let at = |row: usize, column: usize| self.haze[row.min(HAZE - 1) * HAZE + column.min(HAZE - 1)].map(f32::from);
+        let mix = |a: [f32; 3], b: [f32; 3], by: f32| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * by);
+        let line = |row: usize| mix(at(row, column), at(row, column + 1), x.fract());
+        mix(line(row), line(row + 1), y.fract())
+    }
+}
+
 /// The palette with its side in a quiet version of `tone`.
 pub fn toned(p: Palette, dark: bool, tone: [u8; 3]) -> Palette {
     let linear = linear(tone);
@@ -455,6 +530,27 @@ mod tests {
         assert_eq!(tone(&rgb), [220, 20, 20]);
         assert_eq!(tone(&[90, 90, 90].repeat(50)), [90, 90, 90]);
         assert_eq!(tone(&[]), [0, 0, 0]);
+    }
+
+    #[test]
+    fn a_blurred_picture_has_its_colours_where_they_were() {
+        // Red on the left and blue on the right, with green at both ends that isn't shown.
+        for (wide, high) in [(100, 60), (9, 5), (1200, 640)] {
+            let edge = (wide - high) / 2;
+            let row = (0..wide).flat_map(|x| match x {
+                x if x < edge || x >= wide - edge => [0, 200, 0],
+                x if x < wide / 2 => [200, 0, 0],
+                _ => [0, 0, 200],
+            });
+            let look = Look::of(&row.collect::<Vec<u8>>().repeat(high), [wide, high]);
+            for y in [0.0, 0.5, 1.0] {
+                assert_eq!(look.blurred(0.0, y), [200.0, 0.0, 0.0]);
+                assert_eq!(look.blurred(1.0, y), [0.0, 0.0, 200.0]);
+            }
+        }
+        let look = Look::of(&[[200, 0, 0].repeat(48), [0, 0, 200].repeat(48)].concat().repeat(96), [96, 96]);
+        let [r, _, b] = look.blurred(0.5, 0.5);
+        assert!((r - 100.0).abs() < 1.0 && (b - 100.0).abs() < 1.0, "{r} {b}");
     }
 
     #[test]
